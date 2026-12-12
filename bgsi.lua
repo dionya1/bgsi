@@ -630,7 +630,7 @@ end
 local Xmas = addTab("Christmas", "🎄", 1)
 local EggsTab = addTab("Eggs", "🥚", 2)
 local EnchantTab = addTab("Enchant", "✨", 3)
-local Settings = addTab("Settings", "⚙", 7)
+local Settings = addTab("Settings", "⚙", 8)
 
 local HousesGroup = group(Xmas, "🎁  Gift Houses", 1)
 local ChestGroup = group(Xmas, "🧰  Chests", 9)
@@ -1407,7 +1407,7 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
         elseif not eggModel(name) or (Hub.EggAway and Hub.EggAway(name)) then
             eggProblem = "Eggs: " .. name .. " is not in this world"
             -- fly to the egg's world / island / the event (not while another feature moves the character)
-            local busy = Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
+            local busy = Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
             if not busy and Hub.TravelToEgg and os.clock() >= (Hub.EggTravelAt or 0) then
                 Hub.EggTravelAt = os.clock() + 20
                 eggProblem = "Eggs: travelling to " .. name
@@ -1421,10 +1421,11 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
             local cur = c.Type == "Currency" and c.Currency
             if cur and (d[cur] or 0) < c.Amount then
                 eggProblem = ("Eggs: not enough %s (%s needed)"):format(cur, fmt(c.Amount))
-            elseif Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.BubbleBusy then
+            elseif Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.BubbleBusy then
                 eggProblem = Hub.BPBusy and "Eggs: paused — battle pass quests"
                     or Hub.BubbleBusy and "Eggs: paused — blowing bubbles for a battle pass quest"
                     or Hub.AtlasBusy and "Eggs: paused — using a shrine (Atlas)"
+                    or Hub.QuestBusy and "Eggs: paused — using a rebirth machine"
                     or Hub.IceBusy and "Eggs: paused — Ice Palace farm / chest"
                     or "Eggs: paused — enchanting pets"
             elseif not nearEgg(name) then
@@ -3241,6 +3242,373 @@ task.spawn(function()
 end)
 Hub.ShrineDonate = donate -- for testing
 end
+
+;(function() -- Quests: Rebirth Machine / Admin Rebirth Machine (own scope: top level is at the locals limit)
+---------------------------------------------------------------------
+-- Both machines turn secret pets of ONE variant into a new secret:
+--   Rebirth Machine       = 5 non-AA secrets   (Overworld → Outer Space)
+--   Admin Rebirth Machine = 4 Admin Abuse secrets (Overworld → Floating Island)
+-- With the Atlas they work from anywhere; otherwise the hub flies to the machine and back.
+---------------------------------------------------------------------
+local QuestsTab = addTab("Quests", "📜", 7)
+
+local RBU, AdminU, PetsData
+pcall(function() RBU = require(ReplicatedStorage.Shared.Utils.RebirthMachineUtil) end)
+pcall(function() AdminU = require(ReplicatedStorage.Shared.Utils.AdminRebirthMachineUtil) end)
+pcall(function() PetsData = require(ReplicatedStorage.Shared.Data.Pets) end)
+
+local VARIANTS = { "Normal", "Shiny", "Mythic", "Shiny Mythic" }
+local function variantOf(p)
+    return (p.Shiny and p.Mythic) and "Shiny Mythic" or p.Mythic and "Mythic" or p.Shiny and "Shiny" or "Normal"
+end
+
+local MACHINES = {
+    {
+        key = "RBM", name = "Rebirth Machine", title = "🔁  Rebirth Machine", order = 1,
+        remote = "UseRebirthMachine", arg = "RebirthMachine", cooldown = "NextRebirthMachineUse",
+        need = 5, island = "Outer Space", model = "RebirthMachine", util = RBU, goals = { "Milestone", "Quests" },
+        eligible = function(p, pd)
+            if RBU then return RBU:IsPetEligible("RebirthMachine", p) end
+            return pd.Rarity == "Secret" and not (pd.Infinity or pd.Void or pd.AdminAbuse)
+        end,
+    },
+    {
+        key = "ARBM", name = "Admin Rebirth Machine", title = "👑  Admin Rebirth Machine", order = 2,
+        remote = "UseAdminRebirthMachine", cooldown = "NextAdminRebirthMachineUse",
+        need = (AdminU and AdminU.NUM_SECRETS_REQUIRED) or 4, island = "Floating Island", model = "AdminRebirthMachine", util = AdminU, goals = { "Quests" },
+        eligible = function(_, pd)
+            return pd.Rarity == "Secret" and pd.AdminAbuse == true and not (pd.Infinity or pd.Celestial or pd.Void)
+        end,
+    },
+}
+
+local function savedToggle(page, text, desc, flag, order)
+    return toggle(page, text, desc, flag, saved[flag] == true, order, function() save() end)
+end
+
+-- pets a machine may take: eligible secrets that are not locked, not XL and in no team
+-- returns { [variant] = { [name] = { pet, pet, ... } } }
+local function usablePets(d, m)
+    local out = {}
+    for _, v in ipairs(VARIANTS) do out[v] = {} end
+    if not (d and d.Pets and PetsData) then return out end
+    local inTeam = {}
+    for _, t in ipairs(d.Teams or {}) do
+        for _, id in ipairs(t.Pets or {}) do inTeam[id] = true end
+    end
+    local restricted = d.PolicyInfo and d.PolicyInfo.ArePaidRandomItemsRestricted
+    local policy = m.util and m.util.PolicySecretsEnforced and m.util.PolicyRequiredSecrets or {}
+    for _, p in pairs(d.Pets) do
+        local pd = p.Name and PetsData[p.Name]
+        if pd and not p.Locked and p.XL ~= true and not inTeam[p.Id] and m.eligible(p, pd)
+            and not (restricted and table.find(policy, p.Name)) then
+            local byName = out[variantOf(p)]
+            byName[p.Name] = byName[p.Name] or {}
+            table.insert(byName[p.Name], p)
+        end
+    end
+    return out
+end
+
+-- picked secret types are kept as one "A|B|C" string (configs only store plain values)
+local function pickedSet(m)
+    local set = {}
+    for n in tostring(Hub.Flags[m.key .. ":Pets"] or ""):gmatch("[^|]+") do set[n] = true end
+    return set
+end
+local function setPicked(m, set)
+    local list = {}
+    for n in pairs(set) do table.insert(list, n) end
+    table.sort(list)
+    Hub.Flags[m.key .. ":Pets"] = table.concat(list, "|")
+    save()
+end
+
+-- choose the pets for one use: picked types of the chosen variant, the biggest stacks first,
+-- and inside a type the pets without enchants / with the least XP
+local function choosePets(d, m)
+    local variant = Hub.Flags[m.key .. ":Variant"] or "Normal"
+    local byName = usablePets(d, m)[variant] or {}
+    local set = pickedSet(m)
+    local names = {}
+    for n, list in pairs(byName) do if set[n] then table.insert(names, { n = n, list = list }) end end
+    table.sort(names, function(a, b) return #a.list > #b.list end)
+    local pool = {}
+    for _, e in ipairs(names) do
+        table.sort(e.list, function(a, b)
+            local ea, eb = type(a.Enchants) == "table" and #a.Enchants or 0, type(b.Enchants) == "table" and #b.Enchants or 0
+            if ea ~= eb then return ea < eb end
+            return (a.XP or 0) < (b.XP or 0)
+        end)
+        for _, p in ipairs(e.list) do table.insert(pool, p) end
+    end
+    local ids = {}
+    for i = 1, math.min(m.need, #pool) do ids[i] = pool[i].Id end
+    return ids, #pool
+end
+
+local function resultName(r)
+    if type(r) == "table" then
+        return r.Name or (r.Pet and r.Pet.Name) or (r.Item and r.Item.Name) or "a new secret"
+    end
+    return tostring(r)
+end
+
+local function invoke(m, ids)
+    local ok, r = pcall(function()
+        if m.arg then return RemoteFn:InvokeServer(m.remote, m.arg, ids) end
+        return RemoteFn:InvokeServer(m.remote, ids)
+    end)
+    return ok and r or nil
+end
+
+-- no Atlas: fly to the machine's island, stand next to it, use it, come back
+local function machineModel(m)
+    local w = workspace:FindFirstChild("Worlds")
+    local isl = w and w:FindFirstChild("The Overworld")
+    isl = isl and isl:FindFirstChild("Islands")
+    isl = isl and isl:FindFirstChild(m.island)
+    isl = isl and isl:FindFirstChild("Island")
+    return isl and isl:FindFirstChild(m.model)
+end
+local function useWithTrip(m, ids)
+    local back = Hub.CurrentPlace and Hub.CurrentPlace()
+    Remote:FireServer("Teleport", ("Workspace.Worlds.The Overworld.Islands.%s.Island.Portal.Spawn"):format(m.island))
+    local t0 = os.clock()
+    while os.clock() - t0 < 10 and not machineModel(m) do task.wait(0.25) end
+    local model = machineModel(m)
+    local hrp = getChar()
+    local r
+    if model and hrp then
+        local cf = model:GetPivot()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = cf + cf.LookVector * 8 + Vector3.new(0, 4, 0)
+        task.wait(0.6)
+        r = invoke(m, ids)
+    end
+    if back and Hub.ReturnTo then Hub.ReturnTo(back) end
+    return r
+end
+
+-- "until done" goals ----------------------------------------------------
+-- Prizes -> Fuses: counts every machine use since the prizes reset, last prize at 150 uses
+local PrizesUtil, FUSE_PRIZE_GOAL = nil, 150
+pcall(function() PrizesUtil = require(ReplicatedStorage.Shared.Utils.PrizesUtil) end)
+pcall(function()
+    local best = 0
+    for _, p in ipairs(require(ReplicatedStorage.Shared.Data.Prizes).data) do
+        if p.Type == "Fuses" then best = math.max(best, p.Requirement or 0) end
+    end
+    if best > 0 then FUSE_PRIZE_GOAL = best end
+end)
+local function fusePrizeProgress(d)
+    local ok, n = pcall(function() return PrizesUtil:GetProgress(d, "Fuses") end)
+    if ok and tonumber(n) then return tonumber(n) end
+    local base = d and d.NewPrizesMeta and d.NewPrizesMeta.BaseValues
+    return (d and d.RebirthMachineFuses or 0) - (base and base.RebirthMachineFuses or 0)
+end
+-- Milestones -> Fusing: the open "milestone-fusing-N" quest (the next tier shows up once one is done)
+local function fuseMilestone(d)
+    for _, q in ipairs(d and d.Quests or {}) do
+        if type(q.Id) == "string" and q.Id:match("^milestone%-fusing%-") then
+            local t = q.Tasks and q.Tasks[1]
+            local need = t and tonumber(t.Amount) or 0
+            local have = q.Progress and tonumber(q.Progress[1]) or 0
+            return have < need, have, need
+        end
+    end
+    return false
+end
+local GOALS = {
+    Milestone = function(d)
+        local open, have, need = fuseMilestone(d)
+        return open, open and ("milestone %d/%d"):format(have, need) or nil
+    end,
+    Quests = function(d)
+        local have = fusePrizeProgress(d)
+        return have < FUSE_PRIZE_GOAL, ("prizes %d/%d"):format(math.min(have, FUSE_PRIZE_GOAL), FUSE_PRIZE_GOAL)
+    end,
+}
+
+local function useMachine(m, ids)
+    return Hub.WithHatchPaused("QuestBusy", function()
+        local r = invoke(m, ids)
+        if r == nil and not Hub.HasAtlas() then r = useWithTrip(m, ids) end
+        return r
+    end)
+end
+
+-- UI ------------------------------------------------------------------
+for _, m in ipairs(MACHINES) do
+    local G = group(QuestsTab, m.title, m.order)
+    savedToggle(G, "Auto " .. m.name, ("Uses %d picked secrets whenever the machine is ready"):format(m.need), m.key .. ":Auto", 1)
+    m.untilSet = {}
+    for i, g in ipairs(m.goals) do
+        local title = g == "Milestone" and "Until fuses milestone done" or "Until fuses quests done"
+        local desc = g == "Milestone" and "Fuses until the Fusing milestone is complete, then turns off"
+            or ("Fuses until Prizes → Fuses reaches %d, then turns off"):format(FUSE_PRIZE_GOAL)
+        local flag = m.key .. ":Until" .. g
+        m.untilSet[g] = toggle(G, title, desc, flag, saved[flag] == true, 3 + i, function(on)
+            save()
+            if on and not GOALS[g](getData()) then
+                task.defer(function()
+                    notify((g == "Milestone" and "Fusing milestone" or "Prizes → Fuses") .. " is already done")
+                    if m.untilSet[g] then m.untilSet[g](false) end
+                end)
+            end
+        end)
+    end
+
+    local PetList, PetSummary, PetHead = dropdown(G, "Secret pets to use", 3)
+    local rows = {}
+    local function rebuildPets()
+        for _, r in ipairs(rows) do r:Destroy() end
+        table.clear(rows)
+        local variant = Hub.Flags[m.key .. ":Variant"] or "Normal"
+        local byName = usablePets(getData(), m)[variant] or {}
+        local set = pickedSet(m)
+        local names = {}
+        for n in pairs(byName) do table.insert(names, n) end
+        for n in pairs(set) do if not byName[n] then table.insert(names, n) end end -- keep picked ones visible to untick
+        table.sort(names, function(a, b)
+            local ca, cb = byName[a] and #byName[a] or 0, byName[b] and #byName[b] or 0
+            if ca ~= cb then return ca > cb end
+            return a < b
+        end)
+        if #names == 0 then
+            local c = card(PetList, 32, 1)
+            new("TextLabel", {
+                Text = "No " .. variant .. " secrets this machine can take", Font = T.Font, TextSize = 12, TextColor3 = T.SubText,
+                TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0),
+                Size = UDim2.new(1, -24, 1, 0), ZIndex = 6, Parent = c,
+            })
+            table.insert(rows, c)
+        end
+        for i, n in ipairs(names) do
+            local c = card(PetList, 32, i + 1)
+            local box = new("Frame", {
+                BackgroundColor3 = set[n] and T.Accent or T.Panel, Size = UDim2.fromOffset(18, 18),
+                Position = UDim2.new(0, 10, 0.5, -9), ZIndex = 6, Parent = c,
+            }, { corner(5), stroke(T.Stroke, 1, 0.4) })
+            local tick = new("TextLabel", {
+                Text = "✓", Font = T.FontBold, TextSize = 13, TextColor3 = T.Bg, BackgroundTransparency = 1,
+                Size = UDim2.fromScale(1, 1), Visible = set[n] == true, ZIndex = 7, Parent = box,
+            })
+            new("TextLabel", {
+                Text = n, Font = T.Font, TextSize = 12, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1, Position = UDim2.fromOffset(36, 0),
+                Size = UDim2.new(0.7, -36, 1, 0), ZIndex = 6, Parent = c,
+            })
+            new("TextLabel", {
+                Text = "x" .. (byName[n] and #byName[n] or 0), Font = T.Font, TextSize = 11, TextColor3 = T.SubText,
+                TextXAlignment = Enum.TextXAlignment.Right, BackgroundTransparency = 1, Position = UDim2.new(0.7, 0, 0, 0),
+                Size = UDim2.new(0.3, -10, 1, 0), ZIndex = 6, Parent = c,
+            })
+            bind(c.InputBegan, function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                    local s = pickedSet(m)
+                    s[n] = not s[n] or nil
+                    setPicked(m, s)
+                    tick.Visible = s[n] == true
+                    box.BackgroundColor3 = s[n] and T.Accent or T.Panel
+                end
+            end)
+            table.insert(rows, c)
+        end
+    end
+
+    bind(PetHead.MouseButton1Click, function() if PetList.Visible then rebuildPets() end end)
+    local setVariant = searchDropdown(G, "Variant", 2, function()
+        local all = usablePets(getData(), m)
+        local items = {}
+        for _, v in ipairs(VARIANTS) do
+            local n = 0
+            for _, list in pairs(all[v]) do n = n + #list end
+            table.insert(items, { name = v, info = n > 0 and (n .. " usable") or "" })
+        end
+        return items
+    end, m.key .. ":Variant", function() rebuildPets() end)
+    if Hub.Flags[m.key .. ":Variant"] == nil then setVariant("Normal", true) end
+
+    -- picked types: a plain value flag so configs save / load it
+    Hub.Flags[m.key .. ":Pets"] = type(saved[m.key .. ":Pets"]) == "string" and saved[m.key .. ":Pets"] or ""
+    Hub.Register(m.key .. ":Pets", "value", function(v)
+        Hub.Flags[m.key .. ":Pets"] = type(v) == "string" and v or ""
+        rebuildPets()
+    end)
+    rebuildPets()
+
+    -- header summary + refresh the counts now and then (the inventory changes while hatching)
+    task.spawn(function()
+        local n = 0
+        while Hub.Alive do
+            local set, picked = pickedSet(m), {}
+            for n in pairs(set) do table.insert(picked, n) end
+            table.sort(picked)
+            local d = getData()
+            local ids, have = choosePets(d, m)
+            local variant = Hub.Flags[m.key .. ":Variant"] or "Normal"
+            if #picked == 0 then
+                PetSummary.Text = "nothing picked — open to choose"
+            else
+                local extra = {}
+                for _, g in ipairs(m.goals) do
+                    if Hub.Flags[m.key .. ":Until" .. g] then
+                        local _, txt = GOALS[g](d)
+                        if txt then table.insert(extra, txt) end
+                    end
+                end
+                PetSummary.Text = ("%s · %s · %d/%d ready%s"):format(variant, table.concat(picked, ", "), math.min(have, m.need), m.need,
+                    #extra > 0 and (" · " .. table.concat(extra, " · ")) or "")
+            end
+            n += 1
+            if n % 15 == 0 and PetList.Visible == false then rebuildPets() end
+            task.wait(1)
+        end
+    end)
+end
+
+-- Loop ----------------------------------------------------------------
+task.spawn(function()
+    while Hub.Alive do
+        for _, m in ipairs(MACHINES) do
+            -- "until" switches: run while their goal is open, switch themselves off once it is done
+            local want = Hub.Flags[m.key .. ":Auto"]
+            local dd = getData()
+            for _, g in ipairs(m.goals) do
+                if Hub.Flags[m.key .. ":Until" .. g] and dd then
+                    if GOALS[g](dd) then
+                        want = true
+                    else
+                        notify(m.name .. ": " .. (g == "Milestone" and "Fusing milestone" or "Prizes → Fuses") .. " done")
+                        m.untilSet[g](false)
+                    end
+                end
+            end
+            if want and os.clock() >= (m.retryAt or 0) then
+                local d = getData()
+                local busy = Hub.BPBusy or Hub.IceBusy or Hub.EnchantBusy or Hub.AtlasBusy or Hub.QuestBusy
+                if d and not busy and serverNow() >= (tonumber(d[m.cooldown]) or 0) then
+                    local ids = choosePets(d, m)
+                    if #ids >= m.need then
+                        local r = useMachine(m, ids)
+                        if r ~= nil and r ~= false then
+                            notify(m.name .. " → " .. resultName(r))
+                            m.retryAt = os.clock() + 5
+                        else
+                            m.retryAt = os.clock() + 60 -- refused (no Atlas and couldn't reach it, policy, ...)
+                        end
+                    else
+                        m.retryAt = os.clock() + 10
+                    end
+                end
+            end
+        end
+        task.wait(1)
+    end
+end)
+Hub.QuestMachines = { list = MACHINES, choose = choosePets, usable = usablePets, goals = GOALS } -- for testing
+end)()
 
 section(Settings, "Interface", 1)
 toggle(Settings, "Snowfall", "Falling snow inside the hub", "Snow", false, 2, function(v) SnowLayer.Visible = v end)
