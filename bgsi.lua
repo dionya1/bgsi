@@ -1402,6 +1402,12 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
         Hub.HatchingNow = name
         local egg = name and EggsData[name]
         local d = getData()
+        -- a battle pass trip that no longer runs (no heartbeat for 10 s) must not block Auto Hatch
+        if Hub.BPBusy and os.clock() - (Hub.BPAliveAt or 0) > 10 then
+            Hub.BPBusy = false
+            local G = getgenv and getgenv() or _G
+            G.FrostHubTrip = nil
+        end
         if not egg then
             eggProblem = "Eggs: pick an egg first"
         elseif not eggModel(name) or (Hub.EggAway and Hub.EggAway(name)) then
@@ -2377,7 +2383,7 @@ local function plan(c)
         if t.Name or t.Shiny or t.Mythic then return { kind = "skip", why = "needs a specific pet" } end
         if Hub.Flags.AutoHatch then return { kind = "wait", why = "progressing via Auto Hatch" } end
         local egg = Hub.Flags["Egg:Selected"] or "Common Egg"
-        return { kind = "egg", egg = egg }
+        return { kind = "egg", egg = egg, anyEgg = true }
     end
     if t.Type == "Collect" and type(t.Item) == "table" and t.Item.Type == "Currency" then
         local cur = t.Item.Currency
@@ -2399,7 +2405,11 @@ local function wanted(p)
 end
 
 Hub.BPGen = 0
-local function bpAlive(gen) return Hub.Alive and Hub.Flags["BP:AutoQuests"] and Hub.BPGen == gen end
+local function bpAlive(gen)
+    local ok = Hub.Alive and Hub.Flags["BP:AutoQuests"] and Hub.BPGen == gen
+    if ok then Hub.BPAliveAt = os.clock() end -- heartbeat: lets Auto Hatch spot a stale BPBusy
+    return ok
+end
 local skipUntil, skipWhy = {}, {} -- sig -> os.clock() / reason
 local doing -- text for the status line
 
@@ -2417,6 +2427,15 @@ local function eggJob(job, gen)
     local cur = c.Type == "Currency" and c.Currency
     local d = getData()
     if cur and d and (d[cur] or 0) < (c.Amount or 0) then return false, ("not enough %s for %s"):format(cur, name) end
+    -- rarity quests ("hatch N legendary"): Auto Hatch does them as soon as it is on
+    local handOff = function() return job.anyEgg and Hub.Flags.AutoHatch end
+    if handOff() then return true end
+    if (not eggModel(name) or Hub.EggAway(name)) and Hub.TravelToEgg then
+        doing = "travelling to " .. name
+        waitHatchIdle()
+        Hub.TravelToEgg(name)
+        if not bpAlive(gen) then return false end
+    end
     if not eggModel(name) then
         local reached = false
         for _, path in ipairs(eggPaths(name)) do
@@ -2430,6 +2449,7 @@ local function eggJob(job, gen)
     end
     local open = jobOpen(job)
     while bpAlive(gen) and open do
+        if handOff() then return true end
         if Hub.EnchantBusy then
             doing = "paused — enchanting"
             task.wait(0.5)
@@ -2657,6 +2677,7 @@ local function endTrip()
     local back = trip
     trip = nil
     G.FrostHubTrip = nil
+    Hub.BPAliveAt = math.huge -- still busy while flying back
     -- Auto Hatch / Auto Gifts only work at the start spot, so always go back for them
     local should = Hub.Flags["BP:ReturnBack"] or Hub.Flags.AutoHatch or Hub.Flags.AutoGifts
     if should then
@@ -2671,6 +2692,7 @@ local function endTrip()
         if eggModel(egg) then task.wait(0.3); tpToEgg(egg) end
     end
     Hub.BPBusy = false
+    Hub.BPAliveAt = os.clock()
 end
 
 -- Teleport back to a place remembered by currentPlace() (palace / event / world spawn, then the exact spot)
@@ -2800,6 +2822,7 @@ makeSwitch(QuestHead, "BP:AutoQuests", false, function(on)
             end
         else
             if trip then endTrip() end
+            if not trip and Hub.BPBusy then Hub.BPBusy = false end -- nothing running: never keep Auto Hatch blocked
             doing = Hub.EnchantBusy and "waiting — enchanting" or nil
             local t0 = os.clock()
             while bpAlive(gen) and os.clock() - t0 < 5 do task.wait(0.25) end
@@ -3756,6 +3779,11 @@ local function apply(cfg)
         end
     end
     task.wait(0.3)
+    -- Auto Hatch / Auto Gifts first: the battle pass farm decides what to do based on them
+    for _, flag in ipairs({ "AutoHatch", "AutoGifts" }) do
+        if Hub.Setters[flag] and not Hub.Flags[flag] and cfg[flag] == true then pcall(Hub.Setters[flag], true) end
+    end
+    task.wait(0.2)
     for flag, kind in pairs(Hub.SetterKind) do
         if kind == "switch" and not isCfgFlag(flag) and not Hub.Flags[flag] and cfg[flag] == true then
             pcall(Hub.Setters[flag], true)
