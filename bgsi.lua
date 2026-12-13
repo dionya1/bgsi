@@ -83,6 +83,11 @@ new("TextLabel", {
     Text = "❄  Frost Hub", Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), ZIndex = 4, Parent = Top,
 })
+Hub.Version = "v1.1.2"
+new("TextLabel", { -- script version, right side of the top bar
+    Text = Hub.Version, Font = T.Font, TextSize = 12, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Right,
+    BackgroundTransparency = 1, Position = UDim2.new(1, -150, 0, 0), Size = UDim2.new(0, 76, 1, 0), ZIndex = 4, Parent = Top,
+})
 local Subtitle = new("TextLabel", {
     Text = "Bubble Gum Simulator Infinity", Font = T.Font, TextSize = 12, TextColor3 = T.SubText, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(130, 1), Size = UDim2.new(0, 220, 1, 0), ZIndex = 4, Parent = Top,
@@ -1402,8 +1407,8 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
         Hub.HatchingNow = name
         local egg = name and EggsData[name]
         local d = getData()
-        -- a battle pass trip that no longer runs (no heartbeat for 10 s) must not block Auto Hatch
-        if Hub.BPBusy and os.clock() - (Hub.BPAliveAt or 0) > 10 then
+        -- a battle pass trip with no job and no return running is stale: it must not block Auto Hatch
+        if Hub.BPBusy and not Hub.BPJobRunning and not Hub.BPReturning and os.clock() - (Hub.BPJobEndedAt or 0) > 10 then
             Hub.BPBusy = false
             local G = getgenv and getgenv() or _G
             G.FrostHubTrip = nil
@@ -1978,7 +1983,7 @@ local function sendHook(title, lines, color, fields, extra)
                 color = color or COLORS.info,
                 fields = fields,
                 thumbnail = extra.thumbnail and { url = extra.thumbnail } or nil,
-                footer = { text = "Frost Hub • Bubble Gum Simulator Infinity", icon_url = extra.footerIcon },
+                footer = { text = "Frost Hub " .. (Hub.Version or "") .. " • Bubble Gum Simulator Infinity", icon_url = extra.footerIcon },
                 timestamp = DateTime.now():ToIsoDate(),
             } },
         },
@@ -2136,7 +2141,7 @@ local function existsCount(fullName)
     return ok and n or nil
 end
 
-local function hatchHook(entry, eggHint)
+local function hatchHook(entry, eggHint, source)
     local pet = type(entry) == "table" and (type(entry.Pet) == "table" and entry.Pet or entry) or { Name = entry }
     if type(pet.Name) ~= "string" then return end
     local kind = petKind(pet.Name)
@@ -2149,16 +2154,18 @@ local function hatchHook(entry, eggHint)
     pcall(function() chance = PetUtil:GetChance(pet) end)
     local odds = (chance and chance > 0) and (100 / chance) or nil
     local minOdds = parseOdds(Hub.Flags["Hook:MinOdds"])
-    if minOdds > 0 and (not odds or odds < minOdds) then return end
+    -- the odds filter is for hatches; secrets from the battle pass / machines / trades always go out
+    if not source and minOdds > 0 and (not odds or odds < minOdds) then return end
 
     local d = getData()
     local egg = eggFor(pet.Name)
     local eggName = egg and egg.name or eggHint
     local lines = {
         ("%s **Type:** %s"):format(k.emoji, kind),
+        source and ("📦 **Source:** %s"):format(source) or ("🐣 **Source:** Hatched" .. (eggHint and (" from " .. eggHint) or "")),
         ("🥚 **Total Hatches:** `%s`"):format(d and d.Stats and commas(d.Stats.Hatches or 0) or "?"),
     }
-    if eggName then
+    if eggName and not source then
         table.insert(lines, ("🐣 **%s Hatches:** `%s`"):format(eggName, commas(d and d.EggsOpened and d.EggsOpened[eggName] or 0)))
     end
     local exists = existsCount(fullName)
@@ -2179,10 +2186,83 @@ local function hatchHook(entry, eggHint)
 end
 Hub.TestHatchHook = hatchHook -- for testing
 
+-- Every new secret in the inventory is reported, whatever it came from (eggs, battle pass,
+-- rebirth machines, codes, trades). Hatches are matched to the HatchEgg event for the egg name.
+local recentHatch = {} -- { name, egg, t }
 bind(Remote.OnClientEvent, function(name, payload)
     if name ~= "HatchEgg" or type(payload) ~= "table" or type(payload.Pets) ~= "table" then return end
     for _, entry in ipairs(payload.Pets) do
-        task.spawn(hatchHook, entry, payload.Name) -- the value lookup must not block other pets
+        local pet = type(entry) == "table" and (type(entry.Pet) == "table" and entry.Pet or entry) or { Name = entry }
+        if type(pet.Name) == "string" and petKind(pet.Name) then
+            table.insert(recentHatch, { name = pet.Name, egg = payload.Name, t = os.clock() })
+        end
+    end
+end)
+local function takeHatch(petName)
+    for i = #recentHatch, 1, -1 do
+        local h = recentHatch[i]
+        if os.clock() - h.t > 20 then table.remove(recentHatch, i)
+        elseif h.name == petName then table.remove(recentHatch, i); return h end
+    end
+end
+-- pets that arrived in a trade: their Id shows up in TradeHistory (items keep their Ids)
+local function cameByTrade(d, id)
+    local th = d and d.TradeHistory
+    if type(th) ~= "table" then return false end
+    local now = serverNow()
+    for _, t in pairs(th) do
+        if type(t) == "table" then
+            for _, side in ipairs({ t.Party0, t.Party1 }) do
+                for _, it in ipairs(type(side) == "table" and type(side.Items) == "table" and side.Items or {}) do
+                    if type(it) == "table" and it.Id == id then return true end
+                end
+            end
+            -- a trade that just finished: be safe even if the Id isn't listed yet
+            if tonumber(t.Timestamp) and now - t.Timestamp < 30 then return true end
+        end
+    end
+    return false
+end
+local function sourceGuess()
+    if Hub.LastMachineUse and os.clock() - Hub.LastMachineUse.t < 20 then return Hub.LastMachineUse.name end
+    return "Obtained (battle pass / reward)"
+end
+task.spawn(function()
+    local known, lastCd = nil, {}
+    while Hub.Alive do
+        local d = getData()
+        if d and type(d.Pets) == "table" then
+            -- a machine's cooldown moving means it was just used (by the hub or by hand)
+            for key, mname in pairs({ NextRebirthMachineUse = "Rebirth Machine", NextAdminRebirthMachineUse = "Admin Rebirth Machine" }) do
+                local v = d[key]
+                if known and v ~= nil and lastCd[key] ~= nil and v ~= lastCd[key] then Hub.LastMachineUse = { name = mname, t = os.clock() } end
+                lastCd[key] = v
+            end
+            if not known then
+                known = {}
+                for _, p in pairs(d.Pets) do if p.Id then known[p.Id] = true end end
+            else
+                for _, p in pairs(d.Pets) do
+                    if p.Id and not known[p.Id] then
+                        known[p.Id] = true
+                        if petKind(p.Name) then
+                            local h = takeHatch(p.Name)
+                            if h then
+                                task.spawn(hatchHook, p, h.egg) -- the value lookup must not block other pets
+                            else
+                                local src = sourceGuess()
+                                task.spawn(function()
+                                    task.wait(3) -- the trade history lands a moment after the pets
+                                    if cameByTrade(getData(), p.Id) then return end -- traded in: not a new secret
+                                    hatchHook(p, nil, src)
+                                end)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        task.wait(1)
     end
 end)
 
@@ -2407,7 +2487,6 @@ end
 Hub.BPGen = 0
 local function bpAlive(gen)
     local ok = Hub.Alive and Hub.Flags["BP:AutoQuests"] and Hub.BPGen == gen
-    if ok then Hub.BPAliveAt = os.clock() end -- heartbeat: lets Auto Hatch spot a stale BPBusy
     return ok
 end
 local skipUntil, skipWhy = {}, {} -- sig -> os.clock() / reason
@@ -2453,6 +2532,15 @@ local function eggJob(job, gen)
         if Hub.EnchantBusy then
             doing = "paused — enchanting"
             task.wait(0.5)
+        elseif not eggModel(name) or Hub.EggAway(name) then
+            -- pulled away from the egg (e.g. another feature moved us): go back to it
+            doing = "travelling to " .. name
+            Hub.BPBusy = true
+            if not (Hub.TravelToEgg and Hub.TravelToEgg(name)) then
+                local t0 = os.clock()
+                while bpAlive(gen) and os.clock() - t0 < 10 do task.wait(0.5) end
+                if not eggModel(name) then return false, "couldn't reach " .. name end
+            end
         elseif not nearEgg(name) then
             tpToEgg(name)
             task.wait(0.4)
@@ -2677,7 +2765,7 @@ local function endTrip()
     local back = trip
     trip = nil
     G.FrostHubTrip = nil
-    Hub.BPAliveAt = math.huge -- still busy while flying back
+    Hub.BPReturning = true -- still busy while flying back
     -- Auto Hatch / Auto Gifts only work at the start spot, so always go back for them
     local should = Hub.Flags["BP:ReturnBack"] or Hub.Flags.AutoHatch or Hub.Flags.AutoGifts
     if should then
@@ -2692,7 +2780,7 @@ local function endTrip()
         if eggModel(egg) then task.wait(0.3); tpToEgg(egg) end
     end
     Hub.BPBusy = false
-    Hub.BPAliveAt = os.clock()
+    Hub.BPReturning = false
 end
 
 -- Teleport back to a place remembered by currentPlace() (palace / event / world spawn, then the exact spot)
@@ -2813,8 +2901,11 @@ makeSwitch(QuestHead, "BP:AutoQuests", false, function(on)
             end
         end
         if job and not Hub.EnchantBusy then
+            Hub.BPJobRunning = true -- before startTrip: it waits for the last hatch, Auto Hatch must not see a stale BPBusy
             startTrip()
-            local ok, why = RUN[job.kind](job, gen)
+            local fine, ok, why = pcall(RUN[job.kind], job, gen)
+            Hub.BPJobRunning, Hub.BPJobEndedAt = false, os.clock()
+            if not fine then ok, why = false, "error: " .. tostring(ok) end
             if bpAlive(gen) and not ok then
                 skipUntil[job.sig] = os.clock() + 300
                 skipWhy[job.sig] = why or "failed"
@@ -3614,6 +3705,7 @@ task.spawn(function()
                 if d and not busy and serverNow() >= (tonumber(d[m.cooldown]) or 0) then
                     local ids = choosePets(d, m)
                     if #ids >= m.need then
+                        Hub.LastMachineUse = { name = m.name, t = os.clock() }
                         local r = useMachine(m, ids)
                         if r ~= nil and r ~= false then
                             notify(m.name .. " → " .. resultName(r))
