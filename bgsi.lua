@@ -83,7 +83,7 @@ new("TextLabel", {
     Text = "❄  Frost Hub", Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), ZIndex = 4, Parent = Top,
 })
-Hub.Version = "v1.1.2"
+Hub.Version = "v1.3.1"
 new("TextLabel", { -- script version, right side of the top bar
     Text = Hub.Version, Font = T.Font, TextSize = 12, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Right,
     BackgroundTransparency = 1, Position = UDim2.new(1, -150, 0, 0), Size = UDim2.new(0, 76, 1, 0), ZIndex = 4, Parent = Top,
@@ -543,7 +543,7 @@ local function chestLeft()
     return cd and (cd - serverNow()) or 0
 end
 local function chestDue()
-    return not (Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy) and Hub.Flags.AutoChest and getChest() ~= nil and chestLeft() <= 0 and os.clock() >= chestRetryAt
+    return not (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy) and Hub.Flags.AutoChest and getChest() ~= nil and chestLeft() <= 0 and os.clock() >= chestRetryAt
 end
 
 -- keepGoing(): returns false to abort. Returns true when the server put the chest on cooldown.
@@ -594,7 +594,7 @@ local function autoLoop(status, gen)
     startCF = hrp and hrp.CFrame
     local total = 0
     while active(gen) do
-        while (Hub.EnchantBusy or Hub.BPBusy) and active(gen) do
+        while (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy) and active(gen) do
             status.Text = Hub.BPBusy and "Status: paused — battle pass quests" or "Status: paused — enchanting pets"
             task.wait(0.5)
         end
@@ -1418,7 +1418,7 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
         elseif not eggModel(name) or (Hub.EggAway and Hub.EggAway(name)) then
             eggProblem = "Eggs: " .. name .. " is not in this world"
             -- fly to the egg's world / island / the event (not while another feature moves the character)
-            local busy = Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
+            local busy = Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
             if not busy and Hub.TravelToEgg and os.clock() >= (Hub.EggTravelAt or 0) then
                 Hub.EggTravelAt = os.clock() + 20
                 eggProblem = "Eggs: travelling to " .. name
@@ -1432,11 +1432,13 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
             local cur = c.Type == "Currency" and c.Currency
             if cur and (d[cur] or 0) < c.Amount then
                 eggProblem = ("Eggs: not enough %s (%s needed)"):format(cur, fmt(c.Amount))
-            elseif Hub.EnchantBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.BubbleBusy then
+            elseif Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.BubbleBusy then
                 eggProblem = Hub.BPBusy and "Eggs: paused — battle pass quests"
                     or Hub.BubbleBusy and "Eggs: paused — blowing bubbles for a battle pass quest"
                     or Hub.AtlasBusy and "Eggs: paused — using a shrine (Atlas)"
                     or Hub.QuestBusy and "Eggs: paused — using a rebirth machine"
+                    or Hub.EventBusy and "Eggs: paused — Giftsplosion Quest"
+                    or Hub.PotionBusy and "Eggs: paused — using a potion"
                     or Hub.IceBusy and "Eggs: paused — Ice Palace farm / chest"
                     or "Eggs: paused — enchanting pets"
             elseif not nearEgg(name) then
@@ -2529,8 +2531,8 @@ local function eggJob(job, gen)
     local open = jobOpen(job)
     while bpAlive(gen) and open do
         if handOff() then return true end
-        if Hub.EnchantBusy then
-            doing = "paused — enchanting"
+        if Hub.EnchantBusy or Hub.EventBusy then
+            doing = Hub.EventBusy and "paused — Giftsplosion Quest" or "paused — enchanting"
             task.wait(0.5)
         elseif not eggModel(name) or Hub.EggAway(name) then
             -- pulled away from the egg (e.g. another feature moved us): go back to it
@@ -2900,7 +2902,7 @@ makeSwitch(QuestHead, "BP:AutoQuests", false, function(on)
                 end
             end
         end
-        if job and not Hub.EnchantBusy then
+        if job and not Hub.EnchantBusy and not Hub.EventBusy then
             Hub.BPJobRunning = true -- before startTrip: it waits for the last hatch, Auto Hatch must not see a stale BPBusy
             startTrip()
             local fine, ok, why = pcall(RUN[job.kind], job, gen)
@@ -3084,7 +3086,7 @@ toggle(IceGroup, "Auto Farm Ice Crystals", "Collect crystal pickups", "IceFarm",
     local got = 0
     local startHave = (getData() or {}).IceCrystal or 0
     while alive() do
-        if Hub.BPBusy or Hub.EnchantBusy then
+        if Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy then
             Hub.IceBusy, Hub.IceTeamNow = false, nil
             FarmLine.Text = Hub.BPBusy and "Farm: paused — battle pass quests" or "Farm: paused — enchanting pets"
             task.wait(1)
@@ -3104,7 +3106,7 @@ toggle(IceGroup, "Auto Farm Ice Crystals", "Collect crystal pickups", "IceFarm",
                 local center = ip and ip:FindFirstChild("Return") and ip.Return:FindFirstChild("Spawn")
                 if hrp and center then
                     for id, m in pairs(Hub.PickupModels()) do
-                        if not alive() or Hub.BPBusy or Hub.EnchantBusy then break end
+                        if not alive() or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy then break end
                         local okP, pos = pcall(function() return m:GetPivot().Position end)
                         if okP and (pos - center.Position).Magnitude < 450 then
                             hrp.AssemblyLinearVelocity = Vector3.zero
@@ -3196,7 +3198,7 @@ task.spawn(function()
             -- chest status + standalone opener (the farm opens it itself while running)
             local left = icyLeft(d)
             ChestLine.Text = left > 0 and ("Icy Chest: ready in %d:%02d"):format(math.floor(left / 60), math.floor(left % 60)) or "Icy Chest: READY"
-            local busy = Hub.Flags.IceFarm or Hub.IceBusy or Hub.BPBusy or Hub.EnchantBusy or Hub.Flags.AutoGifts or chestBusy
+            local busy = Hub.Flags.IceFarm or Hub.IceBusy or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.Flags.AutoGifts or chestBusy
             if icyDue(d) and not busy then
                 Hub.IceBusy = true
                 ChestLine.Text = "Icy Chest: opening..."
@@ -3356,6 +3358,446 @@ task.spawn(function()
 end)
 Hub.ShrineDonate = donate -- for testing
 end
+
+;(function() -- Christmas: Giftsplosion Quest (Christmas Robot) — own scope, top level is at the locals limit
+---------------------------------------------------------------------
+-- Quest "roblox-event-26-1": 20 event presents (Overworld spawn / event / Ice Palace),
+-- 20 cabin gifts (the gift houses), 3 giant golden gifts high above Overworld islands,
+-- then back to the Christmas Robot near the Overworld spawn.
+-- The server only accepts a find when we stand next to it, so every step teleports.
+---------------------------------------------------------------------
+local EvUtil, EvData
+pcall(function() EvUtil = require(ReplicatedStorage.Shared.Utils.RobloxEvent26Util) end)
+pcall(function() EvData = require(ReplicatedStorage.Shared.Data.Quests.RobloxAdminPets) end)
+
+local OVERWORLD = "Workspace.Worlds.The Overworld.FastTravel.Spawn"
+local EVENT = "Workspace.Christmas26.Spawn"
+local ISLAND = "Workspace.Worlds.The Overworld.Islands.%s.Island.Portal.Spawn"
+
+local G = group(Xmas, "🤖  Giftsplosion Quest", 2)
+local c = card(G, 46, 1)
+label(c, "Auto Giftsplosion Quest", "—")
+local Desc
+for _, l in ipairs(c:GetChildren()) do if l:IsA("TextLabel") and l.Text == "—" then Desc = l end end
+
+local function state(d)
+    local ok, s = pcall(function() return EvUtil:GetState(d) end)
+    return ok and s or nil
+end
+local function remaining(d)
+    local ok, r = pcall(function() return EvUtil:GetRemaining(d) end)
+    return ok and r or nil
+end
+local function alive() return Hub.Alive and Hub.Flags.GiftQuest end
+
+local function near(pos, r)
+    local hrp = getChar()
+    return hrp ~= nil and (hrp.Position - pos).Magnitude < (r or 1500)
+end
+-- teleport (re-fired every 3 s, the server drops it mid-hatch) until check() passes
+local function tpPath(path, check, timeout)
+    local t0, fired = os.clock(), 0
+    while alive() and os.clock() - t0 < (timeout or 15) do
+        if check() then return true end
+        if os.clock() - fired > 3 then Remote:FireServer("Teleport", path); fired = os.clock() end
+        task.wait(0.25)
+    end
+    return check()
+end
+-- get within streaming range of a world position (never CFrame across worlds)
+local function reach(pos)
+    if near(pos) then return true end
+    local check = function() return near(pos) end
+    if pos.Z > 6000 then return Hub.GoPalace and Hub.GoPalace(check) end
+    if pos.Z > 3000 then return tpPath(EVENT, check) end
+    return tpPath(OVERWORLD, check)
+end
+-- hold the character at cf until done() or timeout
+local function holdAt(cf, done, timeout, every)
+    pinCF = cf
+    local hrp = getChar()
+    if hrp then hrp.CFrame = cf end
+    local t0, last = os.clock(), 0
+    while alive() and os.clock() - t0 < (timeout or 5) do
+        if done() then pinCF = nil return true end
+        if every and os.clock() - last > 0.5 then last = os.clock(); every() end
+        task.wait(0.1)
+    end
+    pinCF = nil
+    return done()
+end
+
+local function robot()
+    local ev = workspace:FindFirstChild("RobloxEvent26")
+    local m = ev and ev:FindFirstChild("RobloxPetAdmins")
+    return m and (m:FindFirstChild("Activation") or m)
+end
+local function atRobot()
+    local r = robot()
+    if not r then return false end
+    local p = r:GetPivot().Position
+    if not reach(p) then return false end
+    local hrp, hum = getChar()
+    if not hrp then return false end
+    local cf = CFrame.new(p + Vector3.new(0, hum.HipHeight + hrp.Size.Y / 2, 6), p)
+    pinCF = cf; hrp.CFrame = cf; task.wait(0.8); pinCF = nil
+    return true
+end
+
+local status = "—"
+local function setStatus(s) status = s end
+
+local function doPresents()
+    local folder = workspace.RobloxEvent26:FindFirstChild("Presents")
+    local list = {}
+    for _, p in ipairs(folder and folder:GetChildren() or {}) do
+        if p:IsA("PVInstance") then table.insert(list, { name = p.Name, pos = p:GetPivot().Position }) end
+    end
+    -- Overworld first, then the event, the palace last (fewest trips)
+    local function zone(v) return v.Z > 6000 and 3 or v.Z > 3000 and 2 or 1 end
+    table.sort(list, function(a, b)
+        if zone(a.pos) ~= zone(b.pos) then return zone(a.pos) < zone(b.pos) end
+        return a.name < b.name
+    end)
+    for _, p in ipairs(list) do
+        if not alive() then return end
+        local d = getData()
+        local r = d and remaining(d)
+        if not r or r.Presents <= 0 then return end
+        local found = function()
+            local dd = getData()
+            return dd and dd.RobloxEvent26 and dd.RobloxEvent26.PresentsFound and dd.RobloxEvent26.PresentsFound[p.name] ~= nil
+        end
+        if not found() then
+            setStatus(("present %s (%d left)"):format(p.name, r.Presents))
+            if reach(p.pos) then
+                holdAt(CFrame.new(p.pos + Vector3.new(0, 2, 0)), found, 5, function() Remote:FireServer("CollectEventPresent", p.name) end)
+            end
+        end
+    end
+end
+
+local function doCabins()
+    local t0 = os.clock()
+    while alive() and os.clock() - t0 < 600 do
+        local d = getData()
+        local r = d and remaining(d)
+        if not r or r.Gifts <= 0 then return end
+        local houses = getGiftHouses()
+        if #houses == 0 then
+            setStatus("going to the gift cabins")
+            tpPath(EVENT, function() return #getGiftHouses() > 0 end)
+            houses = getGiftHouses()
+        end
+        local gave = false
+        for _, h in ipairs(houses) do
+            if not alive() then return end
+            local rr = remaining(getData() or {})
+            if not rr or rr.Gifts <= 0 then return end
+            if isReady(h) and reach(h.Root.Position) then
+                setStatus(("cabin %s (%d left)"):format(h.Name, rr.Gifts))
+                local hrp, hum = getChar()
+                if hrp then
+                    local sent = os.clock()
+                    holdAt(standCFrame(h.Root, hrp, hum), function() return (lastResult[h.Name] or 0) >= sent end, 4,
+                        function() Remote:FireServer("GiveGifts", h.Name) end)
+                    gave = true
+                end
+            end
+        end
+        if not gave then
+            setStatus(("waiting for a cabin (%d left)"):format(r.Gifts))
+            task.wait(3)
+        end
+    end
+end
+
+local function doGolden()
+    for _, g in ipairs(EvData and EvData.GoldenGifts or {}) do
+        if not alive() then return end
+        local found = function()
+            local dd = getData()
+            return dd and dd.RobloxEvent26 and dd.RobloxEvent26.GoldenGiftsFound and dd.RobloxEvent26.GoldenGiftsFound[g.Id] ~= nil
+        end
+        local r = remaining(getData() or {})
+        if not r or r.GoldenGifts <= 0 then return end
+        if not found() then
+            setStatus("golden gift on " .. g.Area)
+            local part
+            tpPath(ISLAND:format(g.Area), function()
+                part = workspace.RobloxEvent26:FindFirstChild(g.Id)
+                local hrp = getChar()
+                return part ~= nil and hrp ~= nil and hrp.Position.Y > 100
+            end, 15)
+            part = workspace.RobloxEvent26:FindFirstChild(g.Id)
+            if part then
+                holdAt(CFrame.new(part:GetPivot().Position + Vector3.new(0, 4, 0)), found, 6,
+                    function() Remote:FireServer("CollectGoldenGift", g.Id) end)
+            end
+        end
+    end
+end
+
+local function run()
+    local d = getData()
+    local st = d and state(d)
+    if st == "Completed" then return true end
+    if st == "NotStarted" then
+        setStatus("taking the quest from the Christmas Robot")
+        if atRobot() then
+            Remote:FireServer("StartRobloxEventQuest")
+            local t0 = os.clock()
+            while alive() and os.clock() - t0 < 5 and state(getData() or {}) == "NotStarted" do task.wait(0.25) end
+        end
+    end
+    if state(getData() or {}) == "Hunting" then
+        doPresents()
+        doCabins()
+        doGolden()
+    end
+    if state(getData() or {}) == "ReadyToTurnIn" then
+        setStatus("returning to the Christmas Robot")
+        if atRobot() then
+            Remote:FireServer("CompleteRobloxEventQuest")
+            local t0 = os.clock()
+            while os.clock() - t0 < 8 and state(getData() or {}) ~= "Completed" do task.wait(0.25) end
+            pcall(function() LP:SetAttribute("InCutscene", nil) end)
+        end
+    end
+    return state(getData() or {}) == "Completed"
+end
+
+local setQuest
+setQuest = makeSwitch(c, "GiftQuest", saved.GiftQuest == true, function(on)
+    save()
+    if not on then return end
+    local d = getData()
+    if d and state(d) == "Completed" then
+        notify("Giftsplosion Quest is already completed")
+        task.defer(function() setQuest(false) end)
+        return
+    end
+    -- pause everything that moves the character (they all check EventBusy), then wait for them to let go
+    Hub.EventBusy = true
+    while alive() and (Hub.BPBusy or Hub.IceBusy or Hub.EnchantBusy or Hub.AtlasBusy or Hub.QuestBusy) do
+        setStatus("waiting for other features to finish")
+        task.wait(1)
+    end
+    if not alive() then Hub.EventBusy = false return end
+    if Hub.WaitHatchIdle then Hub.WaitHatchIdle() end
+    local back = Hub.CurrentPlace and Hub.CurrentPlace()
+    local ok, done = pcall(run)
+    pinCF = nil
+    if not ok then notify("Giftsplosion Quest: " .. tostring(done)) end
+    if back and Hub.ReturnTo then pcall(Hub.ReturnTo, back) end
+    Hub.EventBusy = false
+    if ok and done then
+        notify("Giftsplosion Quest completed!")
+        setStatus("completed")
+        setQuest(false)
+    elseif alive() then
+        notify("Giftsplosion Quest: not finished — " .. status)
+        setQuest(false)
+    end
+end)
+
+-- progress line
+task.spawn(function()
+    while Hub.Alive do
+        local d = getData()
+        if Desc and d then
+            local st = state(d)
+            local r = remaining(d)
+            if st == "Completed" then
+                Desc.Text = "Completed ✅"
+            elseif st == "NotStarted" then
+                Desc.Text = Hub.Flags.GiftQuest and status or "Takes the quest, finds everything and turns it in"
+            elseif r then
+                local P, C, Gd = EvData and EvData.PresentCount or 20, EvData and EvData.GiftCount or 20, EvData and EvData.GoldenGiftCount or 3
+                local prog = ("Presents %d/%d · Cabins %d/%d · Golden %d/%d"):format(P - r.Presents, P, C - r.Gifts, C, Gd - r.GoldenGifts, Gd)
+                Desc.Text = Hub.Flags.GiftQuest and (prog .. " · " .. status) or prog
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+Hub.GiftQuestRun = run -- for testing
+end)()
+
+;(function() -- Eggs → Potions: drink picked potions one at a time while hatching / while an AA egg is open
+---------------------------------------------------------------------
+-- A potion is used (one, "UsePotion" name level) only when no potion of that type is active,
+-- so nothing piles up in the queue. Two lists: normal hatching and AA / x Luck eggs.
+---------------------------------------------------------------------
+local PotionsData = {}
+pcall(function() PotionsData = require(ReplicatedStorage.Shared.Data.Potions) end)
+local PotGroup = group(EggsTab, "🧪  Potions", 3)
+
+local function key(name, level) return name .. "#" .. tostring(level) end
+local function parse(k) local n, l = k:match("^(.*)#(%d+)$") return n, tonumber(l) end
+-- always listed, even with none owned
+local ALWAYS = { "Super Secret Elixir#1", "Super Legendary Elixir#1", "Super Infinity Elixir#1", "Super XL Elixir#1" }
+-- shown first, in this order; then the Super elixirs, other one-level elixirs, then by level (high first)
+local PINNED = { "Aurora Elixir#4", "Aurora Infinity Elixir#1", "Santa Elixir#4", "Mythic#7", "Speed#7", "Lucky#7" }
+local function rank(k)
+    for i, p in ipairs(PINNED) do if p == k then return i end end
+    for i, p in ipairs(ALWAYS) do if p == k then return 100 + i end end
+    return nil
+end
+local function owned(d)
+    local out = {}
+    for _, p in ipairs(d and d.Potions or {}) do
+        if type(p) == "table" and p.Name and (p.Amount or 0) > 0 then out[key(p.Name, p.Level or 1)] = p.Amount end
+    end
+    return out
+end
+local function label(k)
+    local n, l = parse(k)
+    local info = PotionsData[n]
+    return (info and info.OneLevel) and n or (n .. " " .. tostring(l))
+end
+local function pickedSet(flag)
+    local s = {}
+    for k in tostring(Hub.Flags[flag] or ""):gmatch("[^|]+") do s[k] = true end
+    return s
+end
+local function setPicked(flag, s)
+    local l = {}
+    for k in pairs(s) do table.insert(l, k) end
+    table.sort(l)
+    Hub.Flags[flag] = table.concat(l, "|")
+    save()
+end
+
+-- one multi-pick list: header switch + checkbox rows of owned potions
+local function potionList(title, order, switchFlag, listFlag)
+    local list, summary, head = dropdown(PotGroup, title, order, switchFlag)
+    Hub.Flags[listFlag] = type(saved[listFlag]) == "string" and saved[listFlag] or ""
+    local rows = {}
+    local function rebuild()
+        for _, r in ipairs(rows) do r:Destroy() end
+        table.clear(rows)
+        local have, set = owned(getData()), pickedSet(listFlag)
+        local keys = {}
+        for k in pairs(have) do table.insert(keys, k) end
+        local seen = {}
+        for _, k in ipairs(keys) do seen[k] = true end
+        for k in pairs(set) do if not seen[k] then table.insert(keys, k); seen[k] = true end end
+        for _, k in ipairs(ALWAYS) do if not seen[k] then table.insert(keys, k); seen[k] = true end end
+        table.sort(keys, function(a, b)
+            local ra, rb = rank(a), rank(b)
+            if ra or rb then
+                if ra and rb then return ra < rb end
+                return ra ~= nil
+            end
+            local na, la = parse(a); local nb, lb = parse(b)
+            local one_a = PotionsData[na] and PotionsData[na].OneLevel and 1 or 0
+            local one_b = PotionsData[nb] and PotionsData[nb].OneLevel and 1 or 0
+            if one_a ~= one_b then return one_a > one_b end -- one-level elixirs before levelled potions
+            if (la or 0) ~= (lb or 0) then return (la or 0) > (lb or 0) end -- higher level first
+            local oa = PotionsData[na] and PotionsData[na].LayoutOrder or 99
+            local ob = PotionsData[nb] and PotionsData[nb].LayoutOrder or 99
+            if oa ~= ob then return oa < ob end
+            return na < nb
+        end)
+        for i, k in ipairs(keys) do
+            local c = card(list, 32, i)
+            local box = new("Frame", {
+                BackgroundColor3 = set[k] and T.Accent or T.Panel, Size = UDim2.fromOffset(18, 18),
+                Position = UDim2.new(0, 10, 0.5, -9), ZIndex = 6, Parent = c,
+            }, { corner(5), stroke(T.Stroke, 1, 0.4) })
+            local tick = new("TextLabel", {
+                Text = "✓", Font = T.FontBold, TextSize = 13, TextColor3 = T.Bg, BackgroundTransparency = 1,
+                Size = UDim2.fromScale(1, 1), Visible = set[k] == true, ZIndex = 7, Parent = box,
+            })
+            new("TextLabel", {
+                Text = label(k), Font = T.Font, TextSize = 12, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1, Position = UDim2.fromOffset(36, 0),
+                Size = UDim2.new(0.7, -36, 1, 0), ZIndex = 6, Parent = c,
+            })
+            new("TextLabel", {
+                Text = "x" .. fmt(have[k] or 0), Font = T.Font, TextSize = 11, TextColor3 = T.SubText,
+                TextXAlignment = Enum.TextXAlignment.Right, BackgroundTransparency = 1, Position = UDim2.new(0.7, 0, 0, 0),
+                Size = UDim2.new(0.3, -10, 1, 0), ZIndex = 6, Parent = c,
+            })
+            bind(c.InputBegan, function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                    local s = pickedSet(listFlag)
+                    s[k] = not s[k] or nil
+                    setPicked(listFlag, s)
+                    tick.Visible = s[k] == true
+                    box.BackgroundColor3 = s[k] and T.Accent or T.Panel
+                end
+            end)
+            table.insert(rows, c)
+        end
+    end
+    Hub.Register(listFlag, "value", function(v)
+        Hub.Flags[listFlag] = type(v) == "string" and v or ""
+        rebuild()
+    end)
+    bind(head.MouseButton1Click, function() if list.Visible then rebuild() end end)
+    task.spawn(function()
+        while Hub.Alive do
+            local names = {}
+            for k in pairs(pickedSet(listFlag)) do table.insert(names, label(k)) end
+            table.sort(names)
+            summary.Text = #names > 0 and table.concat(names, " · ") or "nothing picked — open to choose"
+            task.wait(1)
+        end
+    end)
+    rebuild()
+end
+potionList("While hatching", 1, "Pot:Hatch", "Pot:HatchList")
+potionList("While an AA / x Luck egg is open", 2, "Pot:AA", "Pot:AAList")
+
+-- is a potion of this type running right now?
+local function isActive(d, name)
+    local a = d and d.ActivePotions and d.ActivePotions[name]
+    a = a and a.Active
+    if not a then return false end
+    local e = a.Expiry
+    if type(e) == "table" and e.Type == "Timer" then return (tonumber(e.Duration) or 0) > serverNow() end
+    return true -- other expiry kinds (e.g. per hatch) still count as running
+end
+
+local triedAt = {} -- potion name -> os.clock() of the last use (wait for the data to update)
+task.spawn(function()
+    while Hub.Alive do
+        local d = getData()
+        local hatching = Hub.Flags.AutoHatch and os.clock() - lastHatch < 6
+        if d and hatching then
+            local aa = Hub.HatchingNow and Hub.AANames and Hub.AANames[Hub.HatchingNow]
+            local want = {}
+            if Hub.Flags["Pot:Hatch"] then for k in pairs(pickedSet("Pot:HatchList")) do want[k] = true end end
+            if aa and Hub.Flags["Pot:AA"] then for k in pairs(pickedSet("Pot:AAList")) do want[k] = true end end
+            -- one potion per type: the highest picked level that is still owned
+            local have, best = owned(d), {}
+            for k in pairs(want) do
+                local n, l = parse(k)
+                if n and (have[k] or 0) > 0 and (not best[n] or l > best[n]) then best[n] = l end
+            end
+            local due = {}
+            for n, l in pairs(best) do
+                if not isActive(d, n) and os.clock() - (triedAt[n] or 0) > 5 then table.insert(due, { n = n, l = l }) end
+            end
+            if #due > 0 then
+                -- the server ignores potions while an egg is hatching: pause Auto Hatch for a moment
+                Hub.WithHatchPaused("PotionBusy", function()
+                    task.wait(0.3)
+                    for _, p in ipairs(due) do
+                        triedAt[p.n] = os.clock()
+                        Remote:FireServer("UsePotion", p.n, p.l)
+                        local t0 = os.clock()
+                        while os.clock() - t0 < 2 and not isActive(getData(), p.n) do task.wait(0.1) end
+                    end
+                end)
+            end
+        end
+        task.wait(1)
+    end
+end)
+end)()
 
 ;(function() -- Quests: Rebirth Machine / Admin Rebirth Machine (own scope: top level is at the locals limit)
 ---------------------------------------------------------------------
@@ -3701,7 +4143,7 @@ task.spawn(function()
             end
             if want and os.clock() >= (m.retryAt or 0) then
                 local d = getData()
-                local busy = Hub.BPBusy or Hub.IceBusy or Hub.EnchantBusy or Hub.AtlasBusy or Hub.QuestBusy
+                local busy = Hub.BPBusy or Hub.IceBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.AtlasBusy or Hub.QuestBusy
                 if d and not busy and serverNow() >= (tonumber(d[m.cooldown]) or 0) then
                     local ids = choosePets(d, m)
                     if #ids >= m.need then
