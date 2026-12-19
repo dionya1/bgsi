@@ -83,7 +83,7 @@ new("TextLabel", {
     Text = "❄  Frost Hub", Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), ZIndex = 4, Parent = Top,
 })
-Hub.Version = "v1.3.1"
+Hub.Version = "v1.4.1"
 new("TextLabel", { -- script version, right side of the top bar
     Text = Hub.Version, Font = T.Font, TextSize = 12, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Right,
     BackgroundTransparency = 1, Position = UDim2.new(1, -150, 0, 0), Size = UDim2.new(0, 76, 1, 0), ZIndex = 4, Parent = Top,
@@ -2280,7 +2280,7 @@ end
 ---------------------------------------------------------------------
 -- Battle Pass (Season): auto-claim tiers + auto-complete hourly / daily challenges.
 -- Challenge kinds: hatch a given egg (any world), hatch N pets of a rarity / any egg,
--- blow bubbles, collect Coins / Tickets (sell bubbles) and Gems (pickups).
+-- blow bubbles, collect Coins / Gems / Tickets (the Map chests, opened remotely).
 -- Challenges are rewarded by the server automatically once the progress is full.
 ---------------------------------------------------------------------
 local BPTab = addTab("Battle Pass", "🎟", 5)
@@ -2432,31 +2432,36 @@ task.spawn(function()
     end
 end)
 savedToggle(FarmGroup, "Return to start when done", "Always go back (with Auto Hatch / Gifts on it goes back anyway)", "BP:ReturnBack", false, 2)
-savedToggle(FarmGroup, "Use Mystery Box for gems", "Opens Mystery Boxes for Gems quests", "BP:BoxGems", false, 4)
+savedToggle(FarmGroup, "Use Mystery Box for gems", "While the Void Chest is on cooldown", "BP:BoxGems", false, 4)
 savedToggle(FarmGroup, "Equip best pets for currency quests", "Equip Best (Coins / Gems / Tickets) on a team your config doesn't use, then puts your team back", "BP:BestPets", false, 3)
 
 -- Jobs ----------------------------------------------------------------------
--- Where each currency lies around: { teleport path, anchor that exists on the client }
-local OW_ISLAND = "Workspace.Worlds.The Overworld.Islands.%s.Island"
-local MP_ISLAND = "Workspace.Worlds.Minigame Paradise.Islands.%s.Island"
-local PICKUP_SPOTS = { -- richest spot first
-    Coins = {
-        { path = islandPath("The Overworld", "The Void"), anchor = OW_ISLAND:format("The Void"), name = "The Void" },
-        { path = islandPath("The Overworld", "Zen"), anchor = OW_ISLAND:format("Zen"), name = "Zen" },
-        { path = WORLD_SPAWN["The Overworld"], anchor = WORLD_SPAWN["The Overworld"], name = "The Overworld" },
-    },
-    Gems = {
-        { path = islandPath("The Overworld", "Zen"), anchor = OW_ISLAND:format("Zen"), name = "Zen" },
-        { path = islandPath("The Overworld", "Twilight"), anchor = OW_ISLAND:format("Twilight"), name = "Twilight" },
-    },
-    Tickets = {
-        { path = islandPath("Minigame Paradise", "Hyperwave Island"), anchor = MP_ISLAND:format("Hyperwave Island"), name = "Hyperwave Island" },
-        { path = islandPath("Minigame Paradise", "Robot Factory"), anchor = MP_ISLAND:format("Robot Factory"), name = "Robot Factory" },
-        { path = WORLD_SPAWN["Minigame Paradise"], anchor = WORLD_SPAWN["Minigame Paradise"], name = "Minigame Paradise" },
-    },
-}
+-- Map chests pay out from anywhere; currency -> chest names (Infinity / Giant: Coins, Void: Gems, Ticket: Tickets)
+local CURRENCY_CHESTS = {}
+pcall(function()
+    for name, c in pairs(require(ReplicatedStorage.Shared.Data.Chests)) do
+        local r = c.Reward and c.Reward[1]
+        if r and r.Type == "Currency" then
+            CURRENCY_CHESTS[r.Currency] = CURRENCY_CHESTS[r.Currency] or {}
+            table.insert(CURRENCY_CHESTS[r.Currency], { name = name, amount = r.Amount or 0 })
+        end
+    end
+    for _, l in pairs(CURRENCY_CHESTS) do table.sort(l, function(a, b) return a.amount > b.amount end) end -- best paying first
+end)
+local chestRefused = {} -- chest name -> os.clock() until which we don't try it again
+local function chestCd(d, name) return ((d and d.Cooldowns and d.Cooldowns[name]) or 0) - serverNow() end
+-- ready chest for a currency, or nil + seconds until the next one
+local function readyChest(d, currency)
+    local soon
+    for _, c in ipairs(CURRENCY_CHESTS[currency] or {}) do
+        local left = math.max(chestCd(d, c.name), (chestRefused[c.name] or 0) - os.clock())
+        if left <= 0 then return c.name end
+        soon = math.min(soon or left, left)
+    end
+    return nil, soon
+end
 
--- What should be done for a challenge: { kind = "egg"/"pickups"/"bubbles"/"wait"/"skip", ... }
+-- What should be done for a challenge: { kind = "egg"/"chests"/"boxes"/"bubbles"/"wait"/"skip", ... }
 local function plan(c)
     local t = c.task
     if t.Type == "Bubbles" then return { kind = "bubbles" } end
@@ -2470,18 +2475,24 @@ local function plan(c)
     if t.Type == "Collect" and type(t.Item) == "table" and t.Item.Type == "Currency" then
         local cur = t.Item.Currency
         -- only currency picked up from the ground counts (selling bubbles does not)
-        if cur == "Gems" and Hub.Flags["BP:BoxGems"] and not Hub.BoxGemsNoCount then
-            local d = getData()
-            if d and d.Powerups and (d.Powerups["Mystery Box"] or 0) > 0 then return { kind = "boxes", currency = cur } end
+        if not CURRENCY_CHESTS[cur] or not (cur == "Coins" or cur == "Gems" or cur == "Tickets") then
+            return { kind = "skip", why = cur .. " can't be farmed automatically" }
         end
-        if PICKUP_SPOTS[cur] then return { kind = "pickups", currency = cur } end
-        return { kind = "skip", why = cur .. " can't be farmed automatically" }
+        local d = getData()
+        local chest, soon = readyChest(d, cur)
+        if chest then return { kind = "chests", currency = cur } end
+        if cur == "Gems" and Hub.Flags["BP:BoxGems"] and not Hub.BoxGemsNoCount
+            and d and d.Powerups and (d.Powerups["Mystery Box"] or 0) > 0 then
+            return { kind = "boxes", currency = cur }
+        end
+        soon = math.ceil(soon or 0)
+        return { kind = "wait", why = ("chest in %d:%02d"):format(soon // 60, soon % 60) }
     end
     return { kind = "skip", why = "unsupported (" .. tostring(t.Type) .. ")" }
 end
 local function wanted(p)
     if p.kind == "egg" then return Hub.Flags["BP:DoEggs"] end
-    if p.kind == "pickups" or p.kind == "boxes" then return Hub.Flags["BP:Do" .. p.currency] end
+    if p.kind == "chests" or p.kind == "boxes" then return Hub.Flags["BP:Do" .. p.currency] end
     if p.kind == "bubbles" then return Hub.Flags["BP:DoBubbles"] end
     return false
 end
@@ -2568,7 +2579,7 @@ local function eggJob(job, gen)
     return true
 end
 
--- Currency challenges: walk over the pickups of the spots that drop that currency
+-- Loaded ground pickups (used by the Ice Palace crystal farm)
 local function pickupModels()
     local out = {}
     local ok, active = pcall(function() return Tutorial and Tutorial._activePickups end)
@@ -2580,53 +2591,34 @@ local function pickupModels()
     if f then for _, m in ipairs(f:GetChildren()) do out[m.Name] = m end end
     return out
 end
-local function pickupJob(job, gen)
-    local limit = 10 * 60 -- give up on a currency after 10 min, retry later
-    local t0 = os.clock()
-    local spots = PICKUP_SPOTS[job.currency]
-    local round = 0
-    while bpAlive(gen) and jobOpen(job) and os.clock() - t0 < limit do
-        round = round + 1
-        local spot = spots[(round - 1) % #spots + 1]
-        local near = function()
-            local a, hrp = pathPart(spot.anchor), getChar()
-            return a and hrp and (hrp.Position - a:GetPivot().Position).Magnitude < 800
-        end
-        if not near() then
-            doing = "travelling to " .. spot.name
-            waitHatchIdle()
-            go(spot.path, near, 20, function() return bpAlive(gen) end)
-        end
-        if near() then
-            -- stay while pickups keep coming; move on after 20 s without progress
-            local lastGain, lastHave = os.clock(), -1
-            while bpAlive(gen) and os.clock() - t0 < limit and os.clock() - lastGain < 20 do
-                if job.onTick then job.onTick() end
-                local open, ch = jobOpen(job)
-                if not open then break end
-                if ch.have ~= lastHave then lastHave = ch.have; lastGain = os.clock() end
-                doing = ("collecting %s on %s — %s / %s"):format(job.currency, spot.name, fmt(ch.have), fmt(job.need))
-                local hrp = getChar()
-                if hrp then
-                    for id, m in pairs(pickupModels()) do
-                        if not bpAlive(gen) then break end
-                        -- loaded pickups may sit outside the folder (the chunker parents them lazily)
-                        local okP, pos = pcall(function() return m:GetPivot().Position end)
-                        if okP and (pos - hrp.Position).Magnitude < 1500 then
-                            hrp.AssemblyLinearVelocity = Vector3.zero
-                            hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
-                            if PickupRemote then PickupRemote:FireServer(id) end
-                            task.wait(0.06)
-                        end
-                    end
-                end
-                task.wait(0.3)
+local function chestJob(job, gen)
+    if job.onTick then job.onTick() end
+    -- a chest pays by team: without the best team it would burn the cooldown for almost nothing
+    if Hub.Flags["BP:BestPets"] and not job.bestOn then return false, "couldn't equip the best " .. job.currency .. " team" end
+    while bpAlive(gen) do
+        local open, ch = jobOpen(job)
+        if not open then return true end
+        local name = readyChest(getData(), job.currency)
+        if not name then return true end -- all on cooldown: hatching goes on until the next one is ready
+        doing = ("opening %s — %s / %s %s"):format(name, fmt(ch.have), fmt(job.need), job.currency)
+        local claimed = false
+        for _ = 1, 3 do
+            Remote:FireServer("ClaimChest", name, true) -- same call as the Map's collect button
+            local t0 = os.clock()
+            while bpAlive(gen) and os.clock() - t0 < 2 and not claimed do
+                task.wait(0.1)
+                claimed = chestCd(getData(), name) > 0
             end
+            if claimed or not bpAlive(gen) then break end
         end
-        if round >= #spots * 3 then break end
+        if claimed then
+            local t0 = os.clock() -- let the quest progress arrive before deciding on the next chest
+            while jobOpen(job) and os.clock() - t0 < 2 do task.wait(0.1) end
+        else
+            chestRefused[name] = os.clock() + 300 -- locked or refused: try the others, this one in 5 min
+        end
     end
-    if jobOpen(job) then return false, job.currency .. " came too slowly" end
-    return true
+    return false
 end
 
 -- Currency quests: Equip Best for that currency on a team no feature uses (Equip Best overwrites that team)
@@ -2652,7 +2644,7 @@ local function withBestTeam(job, gen)
     local team, tried
     job.onTick = function()
         if Hub.Flags["BP:BestPets"] and not team and not tried then
-            tried = true -- one attempt per job: a failed swap shouldn't stall collecting
+            tried = true -- one attempt per job
             local d = getData()
             local t = d and d.Teams and spareTeam(d)
             if not t then return end
@@ -2668,7 +2660,8 @@ local function withBestTeam(job, gen)
             until (d and d.TeamEquipped == t) or os.clock() - t0 > 10 or not bpAlive(gen)
             if d and d.TeamEquipped == t then
                 Remote:FireServer("EquipBestPets", job.currency)
-                task.wait(1)
+                task.wait(1.2)
+                job.bestOn = true
             end
         elseif not Hub.Flags["BP:BestPets"] and team then
             team, tried = nil, false
@@ -2677,7 +2670,7 @@ local function withBestTeam(job, gen)
         end
     end
     job.onTick()
-    local ok, a, b = pcall(pickupJob, job, gen)
+    local ok, a, b = pcall(chestJob, job, gen)
     if team then
         Hub.BestTeamNow = nil
         task.spawn(syncTeam)
@@ -2815,8 +2808,8 @@ Hub.CurrentPlace = currentPlace
 
 -- Go wherever the egg stands: event eggs (no world in their data) at the event,
 -- others at their island / world (the Overworld hatching zone is tried too)
--- egg -> "palace": hatched in the Ice Palace (Northern Egg also stands at the event, but goes there)
-Hub.EggPlace = Hub.EggPlace or { ["Northern Egg"] = "palace" }
+-- egg -> "palace": hatched in the Ice Palace (Northern Egg also stands at the event, but goes there; Glacial Egg)
+Hub.EggPlace = Hub.EggPlace or { ["Northern Egg"] = "palace", ["Glacial Egg"] = "palace" }
 -- the egg is in this world, but not where it should be hatched
 function Hub.EggAway(egg)
     return Hub.EggPlace[egg] == "palace" and not Hub.InPalace()
@@ -2848,11 +2841,11 @@ function Hub.TravelToEgg(egg)
 end
 
 -- Gems quests with Mystery Boxes: spawn boxes where we stand and hit them (no travel).
--- If the quest doesn't move, box gems don't count: fall back to pickups for the session.
+-- If the quest doesn't move, box gems don't count: rely on the Void Chest for the session.
 local function boxJob(job, gen)
     local PI
     pcall(function() PI = require(ReplicatedStorage.Client.Effects.PhysicalItem) end)
-    if not PI then return withBestTeam(job, gen) end
+    if not PI then Hub.BoxGemsNoCount = true return true end
     local lastHave, movedAt = nil, os.clock()
     while bpAlive(gen) do
         local open, ch = jobOpen(job)
@@ -2860,14 +2853,14 @@ local function boxJob(job, gen)
         if ch.have ~= lastHave then lastHave, movedAt = ch.have, os.clock() end
         if os.clock() - movedAt > 25 then
             Hub.BoxGemsNoCount = true
-            notify("Mystery Box gems don't count for this quest — collecting pickups instead")
-            return withBestTeam(job, gen)
+            notify("Mystery Box gems don't count for this quest — using the Void Chest only")
+            return true
         end
         local d = getData()
         local boxes = d and d.Powerups and d.Powerups["Mystery Box"] or 0
         local active = PI:GetActiveObjects("Gift")
         if active == 0 then
-            if boxes < 1 then return withBestTeam(job, gen) end
+            if boxes < 1 then return true end
             Remote:FireServer("UseGift", "Mystery Box", math.min(boxes, 50))
             local t0 = os.clock()
             while PI:GetActiveObjects("Gift") == 0 and os.clock() - t0 < 3 do task.wait(0.05) end
@@ -2879,7 +2872,7 @@ local function boxJob(job, gen)
     return true
 end
 
-local RUN = { egg = eggJob, pickups = withBestTeam, boxes = boxJob }
+local RUN = { egg = eggJob, chests = withBestTeam, boxes = boxJob }
 
 makeSwitch(QuestHead, "BP:AutoQuests", false, function(on)
     Hub.BPGen = Hub.BPGen + 1
