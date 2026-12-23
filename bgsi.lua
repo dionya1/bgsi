@@ -83,7 +83,7 @@ new("TextLabel", {
     Text = "❄  Frost Hub", Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), ZIndex = 4, Parent = Top,
 })
-Hub.Version = "v1.4.1"
+Hub.Version = "v1.5.1"
 new("TextLabel", { -- script version, right side of the top bar
     Text = Hub.Version, Font = T.Font, TextSize = 12, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Right,
     BackgroundTransparency = 1, Position = UDim2.new(1, -150, 0, 0), Size = UDim2.new(0, 76, 1, 0), ZIndex = 4, Parent = Top,
@@ -543,7 +543,7 @@ local function chestLeft()
     return cd and (cd - serverNow()) or 0
 end
 local function chestDue()
-    return not (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy) and Hub.Flags.AutoChest and getChest() ~= nil and chestLeft() <= 0 and os.clock() >= chestRetryAt
+    return not (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.FishBusy) and Hub.Flags.AutoChest and getChest() ~= nil and chestLeft() <= 0 and os.clock() >= chestRetryAt
 end
 
 -- keepGoing(): returns false to abort. Returns true when the server put the chest on cooldown.
@@ -594,7 +594,7 @@ local function autoLoop(status, gen)
     startCF = hrp and hrp.CFrame
     local total = 0
     while active(gen) do
-        while (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy) and active(gen) do
+        while (Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.FishBusy) and active(gen) do
             status.Text = Hub.BPBusy and "Status: paused — battle pass quests" or "Status: paused — enchanting pets"
             task.wait(0.5)
         end
@@ -635,7 +635,7 @@ end
 local Xmas = addTab("Christmas", "🎄", 1)
 local EggsTab = addTab("Eggs", "🥚", 2)
 local EnchantTab = addTab("Enchant", "✨", 3)
-local Settings = addTab("Settings", "⚙", 8)
+local Settings = addTab("Settings", "⚙", 9)
 
 local HousesGroup = group(Xmas, "🎁  Gift Houses", 1)
 local ChestGroup = group(Xmas, "🧰  Chests", 9)
@@ -1336,6 +1336,7 @@ end
 -- Priority: hatch team (while Auto Hatch) > farm team (while Auto Collect Gifts) > original team.
 local function wantedTeam()
     if Hub.BestTeamNow then return Hub.BestTeamNow, "Best pets" end -- battle pass currency quests
+    if Hub.FishTeamNow then return Hub.FishTeamNow, "Fishing" end
     if Hub.IceTeamNow then return Hub.IceTeamNow, "Ice farm" end -- Ice Crystal farm
     if Hub.Flags.AutoHatch and Hub.Flags.UseHatchTeam and type(Hub.Flags["Egg:Team"]) == "number" then
         return Hub.Flags["Egg:Team"], "Hatch"
@@ -1418,7 +1419,7 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
         elseif not eggModel(name) or (Hub.EggAway and Hub.EggAway(name)) then
             eggProblem = "Eggs: " .. name .. " is not in this world"
             -- fly to the egg's world / island / the event (not while another feature moves the character)
-            local busy = Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
+            local busy = Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.SellBusy or (Hub.FishBusy and Hub.FishHatch ~= name) or Hub.BubbleBusy or Hub.Flags.AutoGifts or chestBusy
             if not busy and Hub.TravelToEgg and os.clock() >= (Hub.EggTravelAt or 0) then
                 Hub.EggTravelAt = os.clock() + 20
                 eggProblem = "Eggs: travelling to " .. name
@@ -1432,12 +1433,14 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
             local cur = c.Type == "Currency" and c.Currency
             if cur and (d[cur] or 0) < c.Amount then
                 eggProblem = ("Eggs: not enough %s (%s needed)"):format(cur, fmt(c.Amount))
-            elseif Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.BubbleBusy then
+            elseif Hub.EnchantBusy or Hub.EventBusy or Hub.BPBusy or Hub.IceBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy or Hub.SellBusy or (Hub.FishBusy and Hub.FishHatch ~= name) or Hub.BubbleBusy then
                 eggProblem = Hub.BPBusy and "Eggs: paused — battle pass quests"
                     or Hub.BubbleBusy and "Eggs: paused — blowing bubbles for a battle pass quest"
                     or Hub.AtlasBusy and "Eggs: paused — using a shrine (Atlas)"
                     or Hub.QuestBusy and "Eggs: paused — using a rebirth machine"
                     or Hub.EventBusy and "Eggs: paused — Giftsplosion Quest"
+                    or Hub.SellBusy and "Eggs: paused — selling fish"
+                    or Hub.FishBusy and "Eggs: paused — fishing"
                     or Hub.PotionBusy and "Eggs: paused — using a potion"
                     or Hub.IceBusy and "Eggs: paused — Ice Palace farm / chest"
                     or "Eggs: paused — enchanting pets"
@@ -2639,6 +2642,12 @@ local function spareTeam(d)
     end
     return anyFree
 end
+Hub.SpareTeam = spareTeam
+-- teams that must never be overwritten by Equip Best: the feature teams and the player's own one
+function Hub.TeamInUse(d, i)
+    return i == Hub.Flags["Egg:Team"] or i == Hub.Flags["Farm:Team"] or i == Hub.Flags["Ench:Team"]
+        or i == Hub.Flags["Ice:Team"] or i == (prevTeam or d.TeamEquipped)
+end
 local function withBestTeam(job, gen)
     -- checked all through the job, so switching the option on/off mid-quest takes effect right away
     local team, tried
@@ -2821,7 +2830,9 @@ function Hub.TravelToEgg(egg)
     if Hub.EggPlace[egg] == "palace" then table.insert(paths, PALACE_PATH) end
     if not (e and e.World) then table.insert(paths, EVENT_SPAWN_PATH) end
     local own = eggPaths(egg)
-    for i = #own, 1, -1 do table.insert(paths, own[i]) end -- island / world first, hatching zone last
+    -- the egg's own island / world first, then the other islands, the hatching zone (own[1]) last
+    for i = 2, #own do table.insert(paths, own[i]) end
+    if own[1] then table.insert(paths, own[1]) end
     if e and e.World then table.insert(paths, EVENT_SPAWN_PATH) end
     if not (e and e.World) and Hub.EggPlace[egg] ~= "palace" then table.insert(paths, PALACE_PATH) end
     for _, path in ipairs(paths) do
@@ -3079,7 +3090,7 @@ toggle(IceGroup, "Auto Farm Ice Crystals", "Collect crystal pickups", "IceFarm",
     local got = 0
     local startHave = (getData() or {}).IceCrystal or 0
     while alive() do
-        if Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy then
+        if Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.FishBusy then
             Hub.IceBusy, Hub.IceTeamNow = false, nil
             FarmLine.Text = Hub.BPBusy and "Farm: paused — battle pass quests" or "Farm: paused — enchanting pets"
             task.wait(1)
@@ -3099,7 +3110,7 @@ toggle(IceGroup, "Auto Farm Ice Crystals", "Collect crystal pickups", "IceFarm",
                 local center = ip and ip:FindFirstChild("Return") and ip.Return:FindFirstChild("Spawn")
                 if hrp and center then
                     for id, m in pairs(Hub.PickupModels()) do
-                        if not alive() or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy then break end
+                        if not alive() or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.FishBusy then break end
                         local okP, pos = pcall(function() return m:GetPivot().Position end)
                         if okP and (pos - center.Position).Magnitude < 450 then
                             hrp.AssemblyLinearVelocity = Vector3.zero
@@ -3191,7 +3202,7 @@ task.spawn(function()
             -- chest status + standalone opener (the farm opens it itself while running)
             local left = icyLeft(d)
             ChestLine.Text = left > 0 and ("Icy Chest: ready in %d:%02d"):format(math.floor(left / 60), math.floor(left % 60)) or "Icy Chest: READY"
-            local busy = Hub.Flags.IceFarm or Hub.IceBusy or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.Flags.AutoGifts or chestBusy
+            local busy = Hub.Flags.IceFarm or Hub.IceBusy or Hub.FishBusy or Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.Flags.AutoGifts or chestBusy
             if icyDue(d) and not busy then
                 Hub.IceBusy = true
                 ChestLine.Text = "Icy Chest: opening..."
@@ -3572,7 +3583,7 @@ setQuest = makeSwitch(c, "GiftQuest", saved.GiftQuest == true, function(on)
     end
     -- pause everything that moves the character (they all check EventBusy), then wait for them to let go
     Hub.EventBusy = true
-    while alive() and (Hub.BPBusy or Hub.IceBusy or Hub.EnchantBusy or Hub.AtlasBusy or Hub.QuestBusy) do
+    while alive() and (Hub.BPBusy or Hub.IceBusy or Hub.FishBusy or Hub.EnchantBusy or Hub.AtlasBusy or Hub.QuestBusy) do
         setStatus("waiting for other features to finish")
         task.wait(1)
     end
@@ -3790,6 +3801,328 @@ task.spawn(function()
         task.wait(1)
     end
 end)
+end)()
+
+;(function() -- Fishing (own function scope: the top level is at the locals limit)
+---------------------------------------------------------------------
+-- Auto Fish: stand at the water of the picked Seven Seas island and run the game's own chain
+-- BeginCastCharge -> FinishCastCharge(area, point) -> ReelReady -> Reel -> ReelFinished.
+-- Pauses Auto Hatch and the other farms (Hub.FishBusy); battle pass, quests and enchanting go first.
+-- When the hatch egg stands right at the water (Classic Egg on Classic Island) both run together (Hub.FishHatch).
+---------------------------------------------------------------------
+local FishTab = addTab("Fishing", "🎣", 8)
+local FishGroup = group(FishTab, "🎣  Auto Fishing", 1)
+
+local Areas, FishData, FUtil, AUtil, ExpUtil, Const, Weather = {}, {}, nil, nil, nil, nil, nil
+pcall(function() Areas = require(ReplicatedStorage.Shared.Data.FishingAreas) end)
+pcall(function() FishData = require(ReplicatedStorage.Shared.Data.Fish) end)
+pcall(function() FUtil = require(ReplicatedStorage.Shared.Utils.FishingUtil) end)
+pcall(function() AUtil = require(ReplicatedStorage.Shared.Utils.FishingAreasUtil) end)
+pcall(function() ExpUtil = require(ReplicatedStorage.Shared.Utils.ExperienceUtil) end)
+pcall(function() Const = require(ReplicatedStorage.Shared.Constants) end)
+pcall(function() Weather = require(ReplicatedStorage.Client.Gui.Frames.Fishing.FishingWorldWeather) end)
+
+local function fishLevel()
+    local d = getData()
+    local ok, lv = pcall(function() return ExpUtil:GetLevel(d.FishingExperience, FUtil.XP_CONFIG) end)
+    return ok and tonumber(lv) or 1
+end
+local function locked(id) return Areas[id] ~= nil and (Areas[id].RequiredLevel or 0) > fishLevel() end
+local function areaItems()
+    local out = {}
+    for id, a in pairs(Areas) do
+        table.insert(out, { name = a.DisplayName, value = id, order = a.DisplayOrder or 99,
+            info = locked(id) and ("🔒 level " .. a.RequiredLevel) or "", here = not locked(id) })
+    end
+    table.sort(out, function(a, b) return a.order < b.order end)
+    return out
+end
+
+local events = {} -- event name -> { at = os.clock(), args }
+bind(Remote.OnClientEvent, function(name, ...)
+    if name == "ReelReady" or name == "ReelFinished" or name == "ForceCancelCast" then events[name] = { at = os.clock(), args = { ... } } end
+end)
+
+local function islandSpawn(id)
+    local w = workspace:FindFirstChild("Worlds")
+    w = w and w:FindFirstChild("Seven Seas")
+    local isl = w and w:FindFirstChild("Areas") and w.Areas:FindFirstChild(Areas[id].DisplayName)
+    local tp = isl and isl:FindFirstChild("IslandTeleport")
+    return tp and tp:FindFirstChild("Spawn")
+end
+
+-- Places near the island's spawn with this island's fishing water 8-20 studs in front, open water first.
+-- The game can refuse some of them, so a few are kept and Auto Fish moves on when casts fail.
+local spots, spotAt = {}, {} -- area id -> { spot, ... } / index in use
+local function findSpots(id, egg)
+    local key = egg and (id .. "@" .. egg.Name) or id
+    local s = spots[key]
+    if s and s[1] and s[1].root:IsDescendantOf(workspace) then return s end
+    local spawn, hrp, hum = islandSpawn(id), getChar()
+    if not (spawn and hrp and AUtil) then return nil end
+    local roots = {}
+    for _, a in pairs(AUtil:GetActiveAreas()) do
+        if a.Id == id and a.Instance:FindFirstChild("Root") then table.insert(roots, a.Instance.Root) end
+    end
+    if #roots == 0 then return nil end
+    local water = RaycastParams.new()
+    water.FilterType = Enum.RaycastFilterType.Include
+    water.FilterDescendantsInstances = roots
+    local ground = RaycastParams.new()
+    ground.FilterType = Enum.RaycastFilterType.Exclude
+    local skip = table.clone(roots)
+    for _, p in ipairs(game:GetService("Players"):GetPlayers()) do if p.Character then table.insert(skip, p.Character) end end
+    ground.FilterDescendantsInstances = skip
+    ground.RespectCanCollide = true
+    local up = hum.HipHeight + hrp.Size.Y / 2 + 0.05
+    local o = egg and egg:GetPivot().Position or spawn.Position
+    local rmax, step, gap = egg and 10 or 240, egg and 2 or 6, egg and 4 or 18 -- hatching needs us within 12 studs
+    local open, covered = {}, {}
+    local function add(list, spot)
+        for _, x in ipairs(list) do if (x.cf.Position - spot.cf.Position).Magnitude < gap then return end end
+        if #list < 6 then table.insert(list, spot) end
+    end
+    for r = egg and 4 or 0, rmax, step do
+        for a = 0, 23 do
+            local dir = CFrame.Angles(0, math.rad(a * 15), 0).LookVector
+            local g = workspace:Raycast(o + dir * r + Vector3.new(0, 12, 0), Vector3.new(0, -60, 0), ground)
+            if g and g.Normal.Y > 0.85 then
+                local stand = g.Position + Vector3.new(0, up, 0)
+                local w = workspace:Raycast(stand + dir * 14, Vector3.new(0, -50, 0), water)
+                -- dry ground: above the water, and nothing of the zone overhead
+                if w and g.Position.Y > w.Position.Y + 0.5 then
+                    local bed = workspace:Raycast(stand + dir * 14, Vector3.new(0, -50, 0), ground)
+                    local found = { cf = CFrame.lookAt(stand, stand + dir), point = w.Position, root = w.Instance }
+                    add((not bed or bed.Position.Y <= w.Position.Y + 0.1) and open or covered, found)
+                end
+            end
+        end
+        if r % 60 == 0 then task.wait() end
+    end
+    for _, x in ipairs(covered) do table.insert(open, x) end
+    spots[key] = #open > 0 and open or nil
+    return spots[key]
+end
+-- spot to use now; 3rd result = egg that can be hatched from it
+local function currentSpot(id)
+    local n = spotAt[id] or 1
+    local name = Hub.Flags.AutoHatch and Hub.Flags["Egg:Selected"]
+    local egg = name and not Hub.EggAway(name) and eggModel(name)
+    local spawn = islandSpawn(id)
+    if egg and spawn and (egg:GetPivot().Position - spawn.Position).Magnitude < 400 then
+        local l = findSpots(id, egg)
+        if l and n <= #l then return l[n], #l * 2, name end
+        n = n - (l and #l or 0) -- none of those take casts: fish elsewhere on the island
+    end
+    local l = findSpots(id)
+    return l and l[(n - 1) % #l + 1], l and #l * 2 or 0
+end
+local function areaUUID(root)
+    for uuid, a in pairs(AUtil:GetActiveAreas()) do if a.Instance:FindFirstChild("Root") == root then return uuid end end
+end
+
+-- how long a player holding / clicking perfectly needs for this fish (same formula as the reel minigame)
+local function reelTime(name)
+    local t = 2.7 -- intro + 3-2-1 countdown
+    local ok, extra = pcall(function()
+        local d, ctx = getData(), { Weather = "Clear" }
+        pcall(function() ctx.Weather = Weather:GetCurrentWeather() or "Clear" end)
+        local _, tod = FUtil:GetCurrentTimeOfDay()
+        ctx.TimeOfDay = tod
+        local rarity = FishData[name].Rarity
+        local diff = math.max(Const.BaseFishRarityDifficulty[rarity], 1)
+        local clicks = math.ceil(diff * diff * 0.3 / math.max(FUtil:GetFishingPower(d, ctx), 0.01)) + Const.FishRarityWallCount[rarity]
+        return 1 / math.max(FUtil:GetReelSpeed(d, ctx), 0.05) + clicks * (FUtil.WALL_CLICK_COOLDOWN or 0.1)
+    end)
+    return t + math.clamp(ok and extra or 6, 1, 25)
+end
+
+local gen = 0
+local back -- where we were before fishing
+toggle(FishGroup, "Auto Fish", "Catches fish at the picked location", "AutoFish", false, 1, function(on)
+    gen = gen + 1
+    local me = gen
+    local withEggs = false
+    local function alive() return Hub.Alive and Hub.Flags.AutoFish and gen == me end
+    local function others()
+        return Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy or Hub.AtlasBusy or Hub.QuestBusy or Hub.PotionBusy
+            or (withEggs and Hub.Flags.AutoHatch and Hub.Flags.OpenAAEgg and Hub.SpawnedAAEgg() ~= nil) -- AA eggs first
+    end
+    local function release()
+        pinCF = nil
+        Hub.FishBusy, Hub.FishHatch = false, nil
+        task.spawn(syncTeam)
+    end
+    if not on then
+        if Hub.FishBusy then Remote:FireServer("UnequipRod") end
+        pinCF = nil
+        local b = back
+        back = nil
+        if b and Hub.Alive then pcall(Hub.ReturnTo, b) end
+        if gen == me then release() end
+        return
+    end
+    local function stop(why)
+        notify("Fishing: " .. why)
+        Hub.Setters.AutoFish(false)
+    end
+    -- wait for an event newer than `since`; stops early when switched off or something else needs us
+    local function waitFor(name, since, timeout)
+        local t0 = os.clock()
+        while alive() and os.clock() - t0 < timeout do
+            if events[name] and events[name].at >= since then return events[name].args end
+            if events.ForceCancelCast and events.ForceCancelCast.at >= since then return nil end
+            task.wait()
+        end
+    end
+    local misses = 0
+    while alive() do
+        local id = Hub.Flags["Fish:Area"]
+        local d = getData()
+        if not (id and Areas[id]) then return stop("pick a location first") end
+        if locked(id) then return stop(("%s needs fishing level %d"):format(Areas[id].DisplayName, Areas[id].RequiredLevel)) end
+        if others() then
+            if Hub.FishBusy then release() end
+            task.wait(1)
+        elseif d then
+            if not Hub.FishBusy then
+                Hub.FishBusy = true
+                if Hub.WaitHatchIdle then Hub.WaitHatchIdle() end
+                back = back or (Hub.CurrentPlace and Hub.CurrentPlace())
+            end
+            if Hub.FishSellTick then Hub.FishSellTick() end -- between casts
+            if FUtil:IsInventoryFull(d) then return stop("the fish bag is full") end
+            -- get there
+            local spawn = islandSpawn(id)
+            local function near(r)
+                local hrp = getChar()
+                return hrp and spawn and (hrp.Position - spawn.Position).Magnitude < r
+            end
+            local t0, fired = os.clock(), 0
+            while alive() and not near(600) and os.clock() - t0 < 20 do
+                pinCF = nil
+                if os.clock() - fired > 3 then
+                    fired = os.clock()
+                    Remote:FireServer("Teleport", ("Workspace.Worlds.Seven Seas.Areas.%s.IslandTeleport.Spawn"):format(Areas[id].DisplayName))
+                end
+                task.wait(0.25)
+                spawn = spawn or islandSpawn(id)
+            end
+            local spot, count, egg = nil, 0, nil
+            if near(600) then spot, count, egg = currentSpot(id) end
+            withEggs = egg ~= nil or (withEggs and spot == nil)
+            if not alive() then break end
+            if not spot then
+                misses = misses + 1
+                if misses >= 3 then return stop("couldn't reach the water at " .. Areas[id].DisplayName) end
+                task.wait(2)
+            else
+                local hrp = getChar()
+                if hrp and (hrp.Position - spot.cf.Position).Magnitude > 3 then
+                    pinCF = spot.cf
+                    hrp.CFrame = spot.cf
+                    task.wait(0.8) -- let the server see the new position
+                end
+                pinCF = spot.cf
+                Hub.FishHatch = egg
+                if not LP:GetAttribute("RodEquipped") then
+                    Remote:FireServer("EquipRod")
+                    local e0 = os.clock()
+                    while alive() and not LP:GetAttribute("RodEquipped") and os.clock() - e0 < 3 do task.wait(0.1) end
+                end
+                local uuid = areaUUID(spot.root)
+                local since = os.clock()
+                Remote:FireServer("BeginCastCharge")
+                task.wait(0.25) -- the precision bar peaks here
+                Remote:FireServer("FinishCastCharge", uuid, spot.point)
+                local ready = waitFor("ReelReady", since, 12)
+                if ready then
+                    local fish = type(ready[2]) == "table" and ready[2][1]
+                    local r0, need = os.clock(), reelTime(fish and fish.Name)
+                    while alive() and os.clock() - r0 < need do task.wait() end
+                    since = os.clock()
+                    Remote:FireServer("Reel", true)
+                    local res = waitFor("ReelFinished", since, 5)
+                    Hub.FishLast = { fish = fish and fish.Name, time = need, ok = res and res[1] and res[1].Success }
+                    misses = Hub.FishLast.ok and 0 or misses + 1
+                    task.wait(1.2)
+                else
+                    misses = misses + 1
+                    Hub.FishMiss = { spot = spotAt[id], cancelled = events.ForceCancelCast ~= nil and events.ForceCancelCast.at >= since, dist = (getChar() and (getChar().Position - spot.cf.Position).Magnitude) }
+                    task.wait(1.5)
+                end
+                if alive() and misses > 0 and misses % 2 == 0 then spotAt[id] = (spotAt[id] or 1) + 1 end -- try the next place
+                if alive() and misses >= math.max(6, count) + (egg and 12 or 0) then
+                    return stop("the game isn't accepting casts here")
+                end
+            end
+        else
+            task.wait(1)
+        end
+    end
+end)
+searchDropdown(FishGroup, "Fishing location", 2, areaItems, "Fish:Area")
+
+-- Selling: put the team on, sell everything unlocked, put the old team back
+local SELL_EVERY = 300
+local nextSell = 0
+local function unlockedFish(d)
+    local n = 0
+    for _, f in pairs(d and d.FishInventory or {}) do if not f.Locked then n = n + (f.Amount or 1) end end
+    return n
+end
+local function sellFish()
+    local d = getData()
+    local best = Hub.Flags.FishBest
+    local team = type(Hub.Flags["Fish:Team"]) == "number" and Hub.Flags["Fish:Team"] or nil
+    if best and (not team or Hub.TeamInUse(d, team)) then
+        if team then notify("Fishing: that team is used elsewhere — best pets go on a spare team") end
+        team = Hub.SpareTeam(d)
+    end
+    if team then
+        Hub.FishTeamNow = team
+        local t0 = os.clock()
+        repeat syncTeam(); task.wait(0.2); d = getData() until (d and d.TeamEquipped == team) or os.clock() - t0 > 8
+        if not (d and d.TeamEquipped == team) then return false end
+        if best then
+            Remote:FireServer("EquipBestPets", "Pearls")
+            task.wait(1.2)
+        else
+            task.wait(0.4)
+        end
+    end
+    d = getData()
+    local count, pearls = unlockedFish(d), d.Pearls or 0
+    Remote:FireServer("SellAllFish")
+    local t0 = os.clock()
+    while unlockedFish(getData()) > 0 and os.clock() - t0 < 4 do task.wait(0.1) end
+    if unlockedFish(getData()) > 0 then return false end
+    task.wait(0.2)
+    Hub.FishSold = { count = count, pearls = (getData().Pearls or 0) - pearls, team = team }
+    notify(("Sold %d fish: +%s Pearls"):format(count, fmt(Hub.FishSold.pearls)))
+    return true
+end
+function Hub.FishSellTick()
+    if not Hub.Flags.FishSell or os.clock() < nextSell or Hub.SellBusy or Hub.BestTeamNow then return end
+    if unlockedFish(getData()) == 0 then return end
+    nextSell = os.clock() + SELL_EVERY
+    local ok = Hub.WithHatchPaused("SellBusy", sellFish)
+    if Hub.FishTeamNow then
+        Hub.FishTeamNow = nil
+        syncTeam()
+    end
+    if not ok then nextSell = os.clock() + 60 end
+end
+task.spawn(function() -- also sells what was caught by hand (Auto Fish sells between its own casts)
+    while Hub.Alive do
+        if not Hub.FishBusy and not (Hub.BPBusy or Hub.EnchantBusy or Hub.EventBusy) then Hub.FishSellTick() end
+        task.wait(2)
+    end
+end)
+toggle(FishGroup, "Auto Sell", "Sells all unlocked fish every 5 min", "FishSell", false, 3, function(on) if on then nextSell = 0 end end)
+searchDropdown(FishGroup, "Team for selling fish", 4, teamItems, "Fish:Team")
+toggle(FishGroup, "Auto Equip Best Team", "Puts the best Pearls pets on it before selling", "FishBest", false, 5)
+Hub.FishSpots = findSpots -- for testing
 end)()
 
 ;(function() -- Quests: Rebirth Machine / Admin Rebirth Machine (own scope: top level is at the locals limit)
