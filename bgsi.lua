@@ -83,7 +83,7 @@ new("TextLabel", {
     Text = "❄  Frost Hub", Font = T.FontBold, TextSize = 17, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
     BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 200, 1, 0), ZIndex = 4, Parent = Top,
 })
-Hub.Version = "v1.5.1"
+Hub.Version = "v1.5.2"
 new("TextLabel", { -- script version, right side of the top bar
     Text = Hub.Version, Font = T.Font, TextSize = 12, TextColor3 = T.Accent, TextXAlignment = Enum.TextXAlignment.Right,
     BackgroundTransparency = 1, Position = UDim2.new(1, -150, 0, 0), Size = UDim2.new(0, 76, 1, 0), ZIndex = 4, Parent = Top,
@@ -1013,6 +1013,20 @@ local function eggModel(name)
     return nil
 end
 
+-- Naughty Egg and Nice Egg share one podium and swap every 2 hours: one entry stands for both
+Hub.ROTATING = "Naughty / Nice Egg"
+Hub.RotatingEggs = { ["Naughty Egg"] = true, ["Nice Egg"] = true }
+function Hub.ResolveEgg(name)
+    if name ~= Hub.ROTATING and not Hub.RotatingEggs[name] then return name end
+    local naughty, nice = eggModel("Naughty Egg"), eggModel("Nice Egg")
+    if naughty and not nice then return "Naughty Egg" end
+    if nice and not naughty then return "Nice Egg" end
+    -- not in sight: by the clock (only a guess, the podium decides on arrival)
+    return math.floor(workspace:GetServerTimeNow() / 7200) % 2 == 1 and "Naughty Egg" or "Nice Egg"
+end
+-- the egg picked in "Egg to hatch" as a real egg name
+function Hub.SelectedEgg() return Hub.ResolveEgg(Hub.Flags["Egg:Selected"]) end
+
 -- The Atlas (Mastery -> Buffs): opens Enchants / Shrines from anywhere, so no trips are needed
 do
     local atlasLevel = 24
@@ -1055,11 +1069,28 @@ do
     end)
     bind(workspace.DescendantAdded, seen)
 end
--- name of an admin egg that is spawned right now (or nil)
+-- egg summoned by players in the Christmas Wonderland (Super Xmas Egg); visible from any world
+function Hub.SummonedEgg()
+    local s = workspace:FindFirstChild("SummonedEgg")
+    if not s then return nil end
+    local till = s:GetAttribute("DespawnAt")
+    if type(till) == "number" and till <= workspace:GetServerTimeNow() then return nil end
+    for _, o in ipairs(s:GetDescendants()) do
+        if o.Name == "Title" and o:IsA("TextLabel") then
+            local n = o.Text:gsub("!+%s*$", "")
+            if EggsData[n] then
+                Hub.AANames[n] = true
+                return n
+            end
+        end
+    end
+end
+-- name of an AA egg that is spawned right now and can be paid for (or nil); admin eggs first
 function Hub.SpawnedAAEgg()
+    local up = {}
     for n in pairs(Hub.AANames) do
         local m = Hub.AAModels[n]
-        if m and m.Parent and m:IsDescendantOf(workspace) then return n end
+        if m and m.Parent and m:IsDescendantOf(workspace) then up[n] = true end
     end
     -- also catch ones that only show up in the Rendered egg folders
     local r = workspace:FindFirstChild("Rendered")
@@ -1067,11 +1098,24 @@ function Hub.SpawnedAAEgg()
         for _, f in ipairs(r:GetChildren()) do
             if f.Name == "Chunker" or f.Name == "Generic" then
                 for _, m in ipairs(f:GetChildren()) do
-                    if Hub.AANames[m.Name] then return m.Name end
+                    if Hub.AANames[m.Name] then up[m.Name] = true end
                 end
             end
         end
     end
+    local summoned = Hub.SummonedEgg()
+    if summoned then up[summoned] = true end
+    local d, best, bestRank = getData(), nil, nil
+    for n in pairs(up) do
+        local e = EggsData[n]
+        local c = e.Cost or {}
+        local cur = c.Type == "Currency" and c.Currency
+        if not (cur and d) or (d[cur] or 0) >= (c.Amount or 0) then
+            local rank = e.IsAdminEgg and 1 or n ~= summoned and 2 or 3
+            if not bestRank or rank < bestRank then best, bestRank = n, rank end
+        end
+    end
+    return best
 end
 
 local function maxHatch(d)
@@ -1183,10 +1227,14 @@ end
 local function eggItems()
     local here, other = {}, {}
     for name, e in pairs(EggsData) do
-        if type(e) == "table" and e.Cost and not e.IsAdminEgg then
+        if type(e) == "table" and e.Cost and not e.IsAdminEgg and name ~= "Nice Egg" then
             local c = e.Cost
             local info = (c.Type == "Currency" and c.Currency) and (fmt(c.Amount) .. " " .. (CURRENCY_ICON[c.Currency] or c.Currency)) or ""
             local m = eggModel(name)
+            if Hub.RotatingEggs[name] then
+                m = m or eggModel("Nice Egg")
+                name = Hub.ROTATING
+            end
             local it = { name = name, info = (m and "📍 " or "") .. info, here = m ~= nil }
             table.insert(m and here or other, it)
         end
@@ -1252,7 +1300,10 @@ end)
 -- Exact counter straight from player data
 local function openedCount(name)
     local d = getData()
-    return (d and d.EggsOpened and name and d.EggsOpened[name]) or 0
+    local opened = d and d.EggsOpened
+    if not (opened and name) then return 0 end
+    if name == Hub.ROTATING then return (opened["Naughty Egg"] or 0) + (opened["Nice Egg"] or 0) end
+    return opened[name] or 0
 end
 
 -- Number with thousands separators: 1234567 -> 1,234,567
@@ -1401,7 +1452,7 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
     local function alive() return Hub.Alive and Hub.Flags.AutoHatch and Hub.EggGen == gen end
     rateReset(Hub.Flags["Egg:Selected"])
     while alive() do
-        local name = Hub.Flags["Egg:Selected"]
+        local name = Hub.SelectedEgg()
         -- Open AA Egg: an admin egg that is spawned right now beats the selected egg
         local aa = Hub.Flags.OpenAAEgg and Hub.SpawnedAAEgg()
         if aa then name = aa end
@@ -1469,10 +1520,10 @@ toggle(EggGroup, "Auto Hatch", nil, "AutoHatch", false, 4, function(on)
     end
 end)
 button(EggGroup, "Teleport To Egg", "Stand right next to the selected egg", 5, function()
-    tpToEgg(Hub.Flags["Egg:Selected"])
+    tpToEgg(Hub.SelectedEgg())
 end)
 toggle(EggGroup, "Disable Hatch Animation", "Skips the egg opening cutscene", "NoHatchAnim", false, 6, setNoAnim)
-toggle(EggGroup, "Open AA Egg", "While an AA or x Luck egg is spawned", "OpenAAEgg", false, 7)
+toggle(EggGroup, "Open AA Egg", "While an AA, x Luck or Super Xmas egg is spawned", "OpenAAEgg", false, 7)
 
 -- Team group
 local _, refreshTeam = searchDropdown(TeamGroup, "Team used while hatching", 1, teamItems, "Egg:Team")
@@ -1500,7 +1551,7 @@ end)
 task.spawn(function()
     while Hub.Alive do
         local d = getData()
-        local name = Hub.Flags["Egg:Selected"]
+        local name = Hub.SelectedEgg()
         if Hub.Flags.AutoHatch and Hub.HatchingNow and Hub.AANames[Hub.HatchingNow] then name = Hub.HatchingNow end
         -- status: only the exact number of this egg opened (or what blocks hatching)
         if Hub.Flags.AutoHatch and eggProblem then
@@ -2472,7 +2523,7 @@ local function plan(c)
         if t.Egg then return { kind = "egg", egg = t.Egg } end
         if t.Name or t.Shiny or t.Mythic then return { kind = "skip", why = "needs a specific pet" } end
         if Hub.Flags.AutoHatch then return { kind = "wait", why = "progressing via Auto Hatch" } end
-        local egg = Hub.Flags["Egg:Selected"] or "Common Egg"
+        local egg = Hub.SelectedEgg() or "Common Egg"
         return { kind = "egg", egg = egg, anyEgg = true }
     end
     if t.Type == "Collect" and type(t.Item) == "table" and t.Item.Type == "Currency" then
@@ -2691,19 +2742,25 @@ end
 -- Trip bookkeeping: remember where we were, pause the other automations, come back after
 local trip -- { cf, event = bool, world = name }
 local EVENT_SPAWN_PATH = "Workspace.Christmas26.Spawn"
--- Ice Palace (event area): the server only lets you in from the portal, so stand on it first
+-- Ice Palace / Christmas Wonderland (event areas): the server only lets you in from the portal, so stand on it first
 local PALACE_PATH = "Workspace.IcePalace.Return.Spawn"
-function Hub.InPalace()
+Hub.Areas = {
+    palace = { folder = "IcePalace", portal = "IcePalacePortal", path = PALACE_PATH },
+    wonderland = { folder = "ChristmasWonderland", portal = "ChristmasWonderlandPortal", path = "Workspace.ChristmasWonderland.Return.Spawn" },
+}
+function Hub.InArea(id)
     local hrp = getChar()
-    local ip = workspace:FindFirstChild("IcePalace")
-    local sp = ip and ip:FindFirstChild("Return") and ip.Return:FindFirstChild("Spawn")
+    local f = workspace:FindFirstChild(Hub.Areas[id].folder)
+    local sp = f and f:FindFirstChild("Return") and f.Return:FindFirstChild("Spawn")
     return hrp and sp and (hrp.Position - sp.Position).Magnitude < 800 or false
 end
-function Hub.GoPalace(check)
-    check = check or Hub.InPalace
-    if Hub.InPalace() then return check() end
+function Hub.InPalace() return Hub.InArea("palace") end
+function Hub.GoArea(id, check)
+    local inside = function() return Hub.InArea(id) end
+    check = check or inside
+    if inside() then return check() end
     local ev = workspace:FindFirstChild("Christmas26")
-    local portal = ev and ev:FindFirstChild("IcePalacePortal")
+    local portal = ev and ev:FindFirstChild(Hub.Areas[id].portal)
     local root = portal and portal:FindFirstChild("Root")
     if not root then return false end
     local t0 = os.clock()
@@ -2716,15 +2773,15 @@ function Hub.GoPalace(check)
             end, 12)
         end
         hrp = getChar()
-        if hrp then
+        if hrp and (hrp.Position - root.Position).Magnitude < 1500 then
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.CFrame = root.CFrame + Vector3.new(0, 3, 0)
             task.wait(0.3)
-            Remote:FireServer("Teleport", PALACE_PATH)
+            Remote:FireServer("Teleport", Hub.Areas[id].path)
         end
         local t1 = os.clock()
-        while os.clock() - t1 < 3 and not Hub.InPalace() do task.wait(0.25) end
-        if Hub.InPalace() then
+        while os.clock() - t1 < 3 and not inside() do task.wait(0.25) end
+        if inside() then
             local t2 = os.clock()
             while os.clock() - t2 < 5 and not check() do task.wait(0.25) end
             return check()
@@ -2732,10 +2789,12 @@ function Hub.GoPalace(check)
     end
     return false
 end
+function Hub.GoPalace(check) return Hub.GoArea("palace", check) end
 local function currentPlace()
     local hrp = getChar()
     if not hrp then return nil end
     if Hub.InPalace() then return { cf = hrp.CFrame, palace = true } end
+    if Hub.InArea("wonderland") then return { cf = hrp.CFrame, wonderland = true } end
     local ev = workspace:FindFirstChild("Christmas26")
     local evSpawn = ev and ev:FindFirstChild("Spawn")
     if evSpawn and (hrp.Position - evSpawn.Position).Magnitude < 2500 then return { cf = hrp.CFrame, event = true } end
@@ -2777,10 +2836,11 @@ local function endTrip()
         Hub.ReturnTo(back)
     end
     -- Auto Hatch: make sure the hatch egg is actually reachable from where we ended up
-    local egg = Hub.Flags.AutoHatch and Hub.Flags["Egg:Selected"]
+    local egg = Hub.Flags.AutoHatch and Hub.SelectedEgg()
     if egg then
         doing = "going back to " .. egg
         if not eggModel(egg) or Hub.EggAway(egg) then Hub.TravelToEgg(egg) end
+        egg = Hub.SelectedEgg()
         if eggModel(egg) then task.wait(0.3); tpToEgg(egg) end
     end
     Hub.BPBusy = false
@@ -2798,6 +2858,8 @@ function Hub.ReturnTo(back)
         -- try the remembered place first, then the event; never jump to coordinates of another world
         if back.palace then
             Hub.GoPalace(near)
+        elseif back.wonderland then
+            Hub.GoArea("wonderland", near)
         else
             local paths = { back.event and EVENT_SPAWN_PATH or WORLD_SPAWN[back.world or "The Overworld"] }
             if not back.event then table.insert(paths, EVENT_SPAWN_PATH) end
@@ -2818,15 +2880,30 @@ Hub.CurrentPlace = currentPlace
 -- Go wherever the egg stands: event eggs (no world in their data) at the event,
 -- others at their island / world (the Overworld hatching zone is tried too)
 -- egg -> "palace": hatched in the Ice Palace (Northern Egg also stands at the event, but goes there; Glacial Egg)
-Hub.EggPlace = Hub.EggPlace or { ["Northern Egg"] = "palace", ["Glacial Egg"] = "palace" }
+-- "wonderland": Naughty / Nice Egg and the summoned Super Xmas Egg
+Hub.EggPlace = Hub.EggPlace or {
+    ["Northern Egg"] = "palace", ["Glacial Egg"] = "palace",
+    ["Naughty Egg"] = "wonderland", ["Nice Egg"] = "wonderland", ["Super Xmas Egg"] = "wonderland",
+}
 -- the egg is in this world, but not where it should be hatched
 function Hub.EggAway(egg)
-    return Hub.EggPlace[egg] == "palace" and not Hub.InPalace()
+    local place = Hub.EggPlace[egg]
+    return place ~= nil and not Hub.InArea(place)
 end
 function Hub.TravelToEgg(egg)
     local e = EggsData[egg]
-    local found = function() return eggModel(egg) ~= nil end
+    local found = function()
+        if Hub.RotatingEggs[egg] then return eggModel("Naughty Egg") ~= nil or eggModel("Nice Egg") ~= nil end
+        return eggModel(egg) ~= nil
+    end
     local paths = {}
+    if Hub.EggPlace[egg] == "wonderland" then
+        -- nowhere else to look for it
+        if not Hub.GoArea("wonderland", found) or not eggModel(egg) then return false end
+        task.wait(0.3)
+        tpToEgg(egg)
+        return true
+    end
     if Hub.EggPlace[egg] == "palace" then table.insert(paths, PALACE_PATH) end
     if not (e and e.World) then table.insert(paths, EVENT_SPAWN_PATH) end
     local own = eggPaths(egg)
@@ -3779,7 +3856,9 @@ task.spawn(function()
             local have, best = owned(d), {}
             for k in pairs(want) do
                 local n, l = parse(k)
-                if n and (have[k] or 0) > 0 and (not best[n] or l > best[n]) then best[n] = l end
+                -- Coal only helps the Naughty Egg, Giftbag only the Nice Egg: keep them for their own egg
+                local wrongEgg = (n == "Coal" and Hub.HatchingNow ~= "Naughty Egg") or (n == "Giftbag" and Hub.HatchingNow ~= "Nice Egg")
+                if n and not wrongEgg and (have[k] or 0) > 0 and (not best[n] or l > best[n]) then best[n] = l end
             end
             local due = {}
             for n, l in pairs(best) do
@@ -3906,7 +3985,7 @@ end
 -- spot to use now; 3rd result = egg that can be hatched from it
 local function currentSpot(id)
     local n = spotAt[id] or 1
-    local name = Hub.Flags.AutoHatch and Hub.Flags["Egg:Selected"]
+    local name = Hub.Flags.AutoHatch and Hub.SelectedEgg()
     local egg = name and not Hub.EggAway(name) and eggModel(name)
     local spawn = islandSpawn(id)
     if egg and spawn and (egg:GetPivot().Position - spawn.Position).Magnitude < 400 then
